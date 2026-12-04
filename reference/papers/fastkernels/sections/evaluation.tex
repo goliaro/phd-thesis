@@ -7,7 +7,7 @@ The evaluation has two parts: Section~\ref{sec:eval-results} evaluates the \emph
 \label{sec:eval-results}
 
 On the full set, we benchmark every architecture's end-to-end performance (throughput and latency on real workloads) and the correctness of each L1--L4 task against the state-of-the-art production framework for its family (e.g., vLLM for LLMs, SGLang for serving, diffusers for SDXL, FLA for linear-attention recurrences, timm for vision encoders).
-Figure~\ref{fig:eval-e2e} reports the category-level geometric means: gains concentrate in linear attention ($1.45\times$ throughput) and recommendation ($1.51\times$), and the other categories sit near parity; Appendix~\ref{app:reference_perf} breaks the results down by architecture and GPU (Blackwell vs.\ Hopper).
+Figure~\ref{fig:eval-e2e} reports the category-level geometric means: gains concentrate in linear attention ($1.45\times$ throughput) and recommendation ($1.51\times$). The other category means are closer to $1\times$; the per-architecture results are in Appendix~\ref{app:reference_perf} (Blackwell vs.\ Hopper).
 References are pinned per release and GPU (vLLM~0.26.0 here); a daily CI job tracks their drift, 1--9\% for the median model over the four months before our pin (Appendix~\ref{app:drift}).
 
 
@@ -15,7 +15,7 @@ References are pinned per release and GPU (vLLM~0.26.0 here); a daily CI job tra
 \label{sec:eval-agents}
 
 \paragraph{Agents.}
-We evaluate Dr.~Kernel~\citep{drkernel}, an RL-trained model and one of the most recent KernelBench-ecosystem agents (others did not reproduce their results in our setting, e.g.\ KernelAgent~\citep{kernelagent}, or assume KernelBench's single-file tasks); KDA~\citep{kda} and AKO~\citep{ako} (adapted by the GEMM People entry), long-horizon harnesses behind winning MLSys 2026 FlashInfer contest entries~\citep{mlsys26contest}: KDA placed in all three full-agent tracks and GEMM People second on MoE; and Claude Code and Codex~\citep{codex}, the coding agents these harnesses build on.
+We evaluate Dr.~Kernel~\citep{drkernel}, an RL-trained model and one of the most recent KernelBench-ecosystem agents (others did not reproduce their results in our setting, e.g.\ KernelAgent~\citep{kernelagent}, or assume KernelBench's single-file tasks); KDA~\citep{kda} and AKO~\citep{ako} (adapted by the GEMM People entry), long-horizon harnesses behind winning MLSys 2026 FlashInfer contest entries~\citep{mlsys26contest}: KDA placed in all three full-agent tracks and GEMM People second on MoE; and Claude Code and Codex~\citep{codex}, commercial coding agents run out of the box as vanilla baselines.
 Their campaigns total 6{,}900 agent-hours and 42B tokens, with Claude Code, KDA, and AKO spending a median of 6--12 hours per operator (Appendix~\ref{app:agents}).
 We therefore evaluate fewer agents than single-turn leaderboards: the agents practitioners deploy iterate for hours per kernel (contest teams had 13 weeks for five kernels).
 We omit evolutionary search, which multiplies this cost by population size and generation count and whose strongest systems~\citep{alphaevolve,kernelevolve} are not public.
@@ -39,17 +39,21 @@ Sequential generation makes this an optimization target: it yields 80 correct L3
   \resizebox{\linewidth}{!}{\input{tables/kernel_levels.tex}}
 \end{table}
 
+Re-benching these frozen candidates at 10 and 25 cases per operator leaves the independent and sequential order unchanged (Appendix~\ref{app:capture}).
+
 \subsection{Agent Evaluation: End-to-End Leaderboard}
 \label{sec:eval-e2e}
 
 We deploy each agent's independent and sequential winner sets into the 11 default models (each receiving the kernels it instantiates) and run their real workloads on the production path, next to a baseline run and a noise run (Section~\ref{sec:metrics}).
 If a set crashes the model or grossly corrupts its outputs, the offending kernel (named in the traceback, else found by bisection) is dropped and the model re-run; the first subset that runs correctly is the agent's \emph{deployable subset}, timed on the full workloads.
+Every agent gets the same budget: 16 attempts, each a fresh process (Appendix~\ref{app:e2e}).
 Table~\ref{tab:e2e-macroeval} scores both the full winner sets as-is (\emph{all winners}) and the deployable subsets (per model: Appendix~\ref{app:e2e}).
 
 \begin{table}[t]
   \centering
-  \caption{\textbf{End-to-end \textsc{MacroEval} leaderboard on the default set (B200).} \emph{Rank}: position of each agent--mode entry by Score (10 entries).
-  \emph{Valid}: models with $C_i \geq \tau$; macro metrics as in Section~\ref{sec:metrics}; \emph{Thr.}/\emph{Lat.}: $\lambda{=}1$/$\lambda{=}0$.
+  \caption{\textbf{End-to-end \textsc{MacroEval} leaderboard on the default set (B200).} \emph{Score}: family-macro average of per-model speedups, with invalid models contributing zero (Section~\ref{sec:metrics}); \emph{Rank}: position among the 10 agent--mode entries and the unchanged baseline, which reuses the original kernels and scores 1 by construction.
+  \emph{Valid}: models with $C_i \geq \tau$.
+  $\mathrm{Cov}_{\mathrm{macro}}$, $C_{\mathrm{macro}}$, and $S_{\mathrm{macro}}$ are diagnostics and are not factors in Score; $S_{\mathrm{macro}}$ is the geometric mean over valid models only, and \emph{Thr.}/\emph{Lat.} are that diagnostic at $\lambda{=}1$/$\lambda{=}0$.
   \emph{Deployable subset}: after dropping the kernels that crash or break the model; \emph{All winners}: every kernel-level winner as-is.}
   \label{tab:e2e-macroeval}
   \small
@@ -68,6 +72,6 @@ Even after dropping the failing kernels, end-to-end speedups are modest ($S_{\ma
 Sequential sets raise AKO and Codex from $1.15\times$ and $0.96\times$ to $1.25\times$ and $1.10\times$.
 
 \paragraph{Kernel-level scores mis-rank agents.}
-In isolation, Claude Code matches or beats KDA on correctness and speedup at every level (L3: 20 vs.\ 20 correct, $4.74\times$ vs.\ $3.05\times$), yet KDA's \textsc{MacroEval} score is $3\times$ higher ($1.11$ vs.\ $0.35$), the best of all agents even with halved or doubled thresholds (Appendix~\ref{app:e2e}).
-The gap is deployability, not speed ($1.13\times$ vs.\ $1.09\times$): all 11 of KDA's models are valid versus 6 of Claude Code's. KDA wraps the same Claude model in a planning and review harness, which a kernel-level leaderboard cannot credit.
+In isolation, Claude Code matches or beats KDA on correctness and speedup at every level (L3: 20 vs.\ 20 correct, $4.74\times$ vs.\ $3.05\times$), yet KDA's \textsc{MacroEval} score is $2\times$ higher ($1.138$ vs.\ $0.574$), the best of all entries even when $g_i$ and $f_i$ are halved or doubled (Appendix~\ref{app:e2e}).
+The gap is deployability, not speed ($1.13\times$ vs.\ $1.09\times$): all 11 of KDA's models are valid versus 6 of Claude Code's. KDA is a multi-phase system with a separate reviewer and a larger default token budget (Appendix~\ref{app:agents}). The gap is between these two systems. A kernel-level leaderboard does not show it.
 

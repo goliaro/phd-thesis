@@ -24,8 +24,10 @@ Family  C_f = (.951491 + .975451)/2 = .963471, Coverage_f = 1,
 All winners: GPT-OSS crashed -> invalid, C = 0; Llama's first attempt is its final run, so it
         keeps its per-sample d: C_f = .951491/2 = .475746, Coverage_f = .5, S_f = 1.071203.
 
-Also checked: every set's Score = S_macro * C_macro * Coverage_macro recomputed from its
-per-family numbers, FLUX's noise-calibrated g, and the expected outcome of every planted case.
+Also checked: every set's Score is the mean over families of Q_f, and each Q_f is the
+mean of q_i over that family's items (q_i = s_i if the run executed and C_i >= tau, else 0).
+S_macro remains the valid-only geometric mean and is not a factor in Score. FLUX's
+noise-calibrated g and the expected outcome of every planted case are checked as well.
 """
 
 from __future__ import annotations
@@ -68,18 +70,39 @@ def main() -> None:
     close(fam["S_f"]["blend"], 1.176541, "S_f (lambda=0.5)")
     close(fam["S_f"]["thr"], 1.266637, "S_f (lambda=1)")
     close(fam["S_f"]["lat"], 1.092854, "S_f (lambda=0)")
+    close(fam["Q_f"]["blend"], (1.071203 + 1.292238) / 2, "Q_f (lambda=0.5)")
     aw = ci["all_winners"]["families"][FAM]
     assert ci["items"]["all_winners"][gpt]["outcome"] == "crash"
     assert ci["items"]["all_winners"][llama]["d_source"] == "per_sample"
     close(aw["C_f"], 0.475746, "all winners C_f")
     close(aw["coverage_f"], 0.5, "all winners Coverage_f")
     close(aw["S_f"]["blend"], 1.071203, "all winners S_f")
+    close(aw["Q_f"]["blend"], 1.071203 / 2, "all winners Q_f")
 
-    print("macro consistency: Score = S_macro * C_macro * Coverage_macro, per set/view/lambda")
+    tau = m["config"]["tau"]
+
+    def q(it, lam):
+        s = it["s"][lam]
+        if it["outcome"] == "ok" and it["C"] >= tau - 1e-12 and isinstance(s, (int, float)) and s > 0:
+            return s
+        return 0.0
+
+    print("macro consistency: Score = mean_f mean_i q_i; S_macro stays valid-only geomean")
+    for s, rec in m["sets"].items():
+        for view in ("deployable", "all_winners"):
+            agg = rec[view]
+            by_fam = {}
+            for model, it in rec["items"][view].items():
+                by_fam.setdefault(it["family"], []).append(it)
+            for fam, its in by_fam.items():
+                stored = agg["families"][fam]
+                for lam in ("blend", "thr", "lat"):
+                    got = sum(q(it, lam) for it in its) / len(its)
+                    assert abs(got - stored["Q_f"][lam]) < 1e-12, (s, view, fam, lam, got, stored["Q_f"][lam])
     for s, rec in list(m["sets"].items()) + [(f"{a} pooled", r) for a, r in m["agents_pooled"].items()]:
         for view in ("deployable", "all_winners"):
             agg = rec[view]
-            fams = agg["families"].values()
+            fams = list(agg["families"].values())
             c = sum(f["C_f"] for f in fams) / len(fams)
             cov = sum(f["coverage_f"] for f in fams) / len(fams)
             assert abs(c - agg["C_macro"]) < 1e-12 and abs(cov - agg["coverage_macro"]) < 1e-12
@@ -89,7 +112,8 @@ def main() -> None:
                 assert (smac is None) == (agg["S_macro"][lam] is None), (s, view, lam)
                 if smac is not None:
                     assert abs(smac - agg["S_macro"][lam]) < 1e-12
-                    assert abs(smac * c * cov - agg["score"][lam]) < 1e-12
+                qf = [f["Q_f"][lam] for f in fams]
+                assert abs(sum(qf) / len(qf) - agg["score"][lam]) < 1e-12, (s, view, lam)
     print("  ok  all sets and pooled agents")
 
     print("noisy noise run (FLUX): g = p95 of its noise d")

@@ -14,7 +14,12 @@ Identical calls merge into one variant with a call count; the kernel tier then m
 
 \paragraph{Kernel-level tier.}
 The kernel tier rebuilds each candidate next to its baseline from the recipe, shares weights, and compares outputs and runtimes on the selected cases, one operator per isolated process with reward-hack checks.
-Values are synthesized from the captured shapes, with offsets, indices, and cache slots kept consistent with the call; for data-dependent operators such as MoE dispatch, \fastkernels{} additionally replays golden inputs captured from real end-to-end executions, ensuring that both correctness and performance are measured on the actual tensors encountered by the model (Appendix~\ref{sec:eval-input-capture}).
+Reported kernel numbers are eager.
+Appendix~\ref{app:capture} also times the frozen composed and sequential candidates under \texttt{torch.compile} and CUDA-graph replay.
+The leaderboard uses the end-to-end run, which compiles the model and captures CUDA graphs.
+In the reported kernel runs, values are synthesized from the captured shapes, with offsets, indices, and cache slots kept consistent with the call.
+For operators with data-dependent control flow, the kernel tier can instead replay golden inputs captured from real end-to-end executions (Appendix~\ref{sec:eval-input-capture}, Table~\ref{tab:golden-tasks}).
+The end-to-end tier evaluates real requests, and the activations that reach each layer.
 
 \paragraph{End-to-end tier.}
 The end-to-end tier swaps a candidate set into full model executions on the production path and real requests, next to a baseline run and a noise run that calibrates correctness thresholds, and produces the \textsc{MacroEval} metrics (Section~\ref{sec:metrics}).

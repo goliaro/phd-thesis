@@ -23,7 +23,7 @@ C_{i,r} =
 \end{equation}
 Here $g_i$ is the threshold below which the candidate is indistinguishable from the reference, and $f_i$ is the threshold above which the output is incorrect or unusable.
 Thresholds are fixed before evaluation. $g_i$ is calibrated per model from reference-vs-reference nondeterminism: a \emph{noise run} repeats the production reference in a fresh process with a cold compile cache (re-making every compilation and autotuning choice, as a candidate run does), and $g_i$ is the 95th percentile of its per-sample discrepancy against the reference (with a floor of $10^{-3}$; OpenFold3, whose noise run is bit-identical, is calibrated with a benign numerical perturbation instead, Appendix~\ref{app:e2e}).
-We set $f_i = 0.5$ for every family---a candidate at least half as far from the reference as an unrelated output receives no credit---and $\tau_i = 0.9$; Appendix~\ref{app:e2e} shows that the ranking is unchanged when $g_i$ and $f_i$ are halved or doubled.
+We set $f_i = 0.5$ for every family---a candidate at least half as far from the reference as an unrelated output receives no credit---and $\tau_i = 0.9$; Appendix~\ref{app:e2e} shows that KDA Independent remains the top entry when $g_i$ and $f_i$ are halved or doubled.
 
 Correctness is averaged over requests, then over items within each family, then over families:
 \begin{equation}
@@ -39,6 +39,7 @@ This macro-family weighting gives each architecture family equal influence and p
 Although calibrated correctness is continuous, deployment requires a hard validity decision for each benchmark item.
 We define $\operatorname{valid}_i = \mathbf{1}(C_i \ge \tau_i)$ for a pre-specified item or family threshold $\tau_i$.
 Items are invalid if they crash, hang, trigger shape or type errors, access memory illegally, produce NaNs, or fall below the correctness threshold.
+A run that does not produce a scored output (a crash, a hang, an empty deployable subset, or a missing result) has $C_i = 0$ and $\operatorname{valid}_i = 0$, and remains in the averages above.
 We report both item-level coverage and macro-family coverage:
 \begin{equation}
 \mathrm{Coverage} = \frac{1}{N}\sum_i \operatorname{valid}_i,
@@ -50,7 +51,7 @@ We report both item-level coverage and macro-family coverage:
 Macro-coverage is the preferred statistic when architecture balance matters.
 
 \paragraph{Throughput--latency speedup.}
-For valid items (invalid items receive no speedup credit), performance is measured against the production reference with a geometric blend of throughput and latency speedups:
+On a run that finishes, performance is measured against the production reference with a geometric blend of throughput and latency speedups:
 \begin{equation}
 s_i =
 \left(s_i^{\mathrm{thr}}\right)^{\lambda}
@@ -65,7 +66,8 @@ s_i^{\mathrm{lat}} =
      {\mathrm{Latency}_{\mathrm{cand},i}}.
 \end{equation}
 The default $\lambda = 0.5$ is neutral: an optimization that improves throughput while equivalently degrading latency receives no net credit, since such gains are workload-dependent tradeoffs rather than universal improvements; users may pre-specify a different $\lambda$.
-Because speedups are multiplicative, \fastkernels{} aggregates the blended speedups with geometric means.
+A model with only one workload kind uses that kind at every $\lambda$.
+As a diagnostic, \fastkernels{} also reports the geometric mean of these speedups over valid items only.
 For each family, let $B_f^{\mathrm{valid}} = \{i \in B_f : \operatorname{valid}_i = 1\}$.
 The family-level and macro-geometric speedups are
 \begin{equation}
@@ -82,9 +84,31 @@ S_{\mathrm{macro}} =
 \right),
 \end{equation}
 where $\mathcal{F}_{\mathrm{valid}}$ contains families with at least one valid item.
-A family with no valid item is excluded from speedup aggregation, so incorrect kernels earn no performance credit, and the failure is penalized through macro-coverage instead.
+$S_{\mathrm{macro}}$ is conditional on validity: a family with no valid item is omitted from it.
+It is not the ranking score.
 
 \paragraph{Leaderboard.}
-The leaderboard reports $S_{\mathrm{macro}}$, $C_{\mathrm{macro}}$, and $\mathrm{Coverage}_{\mathrm{macro}}$ separately, so users can rank agents by whichever their deployment prioritizes.
-As the default single ranking, \fastkernels{} uses their product $\mathrm{Score}_{\mathrm{default}} = S_{\mathrm{macro}} \cdot C_{\mathrm{macro}} \cdot \mathrm{Coverage}_{\mathrm{macro}}$, which rewards agents that are simultaneously fast, correct, and broadly applicable, and it also reports throughput-only ($\lambda{=}1$) and latency-only ($\lambda{=}0$) rankings for batched and interactive deployments.
+The leaderboard reports $S_{\mathrm{macro}}$, $C_{\mathrm{macro}}$, and $\mathrm{Coverage}_{\mathrm{macro}}$ separately.
+The default ranking, \textsc{MacroEval}, keeps every evaluated model in a fixed average and gives an invalid result no speedup credit:
+\begin{equation}
+q_i =
+\begin{cases}
+s_i, & \text{if the run executes and } C_i \ge \tau_i, \\
+0, & \text{otherwise,}
+\end{cases}
+\qquad
+\mathrm{Score}
+=
+\frac{1}{|\mathcal{F}|}
+\sum_{f \in \mathcal{F}}
+\frac{1}{|B_f|}
+\sum_{i \in B_f}
+q_i.
+\end{equation}
+The sum is over the fixed set $B_f$, including crashes, empty deployable subsets, and models below $\tau_i$.
+Replacing a valid result with an invalid one replaces a positive $q_i$ with zero, so the score strictly decreases, including when that model was the last valid model in its family.
+A family with no valid model contributes zero and remains in the average.
+The average is arithmetic because speedups are otherwise aggregated with geometric means: dropping a failure from a geometric mean can raise it, and placing a zero inside a geometric mean collapses it.
+The same average at $\lambda{=}1$ and $\lambda{=}0$ is the throughput-only and latency-only ranking.
+Correctness and coverage are not multiplied into the score.
 All speedups are measured empirically against the reference, without speed-of-light or roofline bounds.

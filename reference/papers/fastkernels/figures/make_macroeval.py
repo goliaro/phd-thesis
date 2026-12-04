@@ -19,9 +19,11 @@ Scoring (every knob lives in ``CONFIG`` below):
   crashed / empty / incomplete / baseline-failed / missing items are invalid with C_i = 0;
 * s_i = s_thr^lam * s_lat^(1 - lam), with s_thr / s_lat the geomeans of the throughput /
   latency workload speedups (kind taken from the baseline timing of that workload);
-  S_f = geomean of s_i over the valid items of f; S_macro = geomean of S_f over families
-  with a valid item; C_macro and Coverage_macro = means over families of the per-family
-  means; Score = S_macro * C_macro * Coverage_macro.
+* q_i = s_i if the run executed (outcome ``ok``) and C_i >= tau, else 0. The ranking
+  score averages q_i over every evaluated model in a family, then over families, so an
+  invalid model contributes zero and stays in the denominator. S_f / S_macro remain the
+  geometric means over valid items and valid families only, and C_macro / Coverage_macro
+  remain family means; none of the three is multiplied into the score.
 
 Two views per candidate set: *deployable* (the subset left after drop-and-retry, set
 status ``ok``) and *all winners* (the chain's first attempt, every winner kernel active;
@@ -361,8 +363,20 @@ def evaluate_item(i: int, raw_i: dict | None, sname: str, view: str, cal: dict, 
     return rec
 
 
+def credit(it: dict, lam: str, tau: float) -> float:
+    """q_i: the item's speedup when the run executed and clears tau, else zero."""
+    s = (it.get("s") or {}).get(lam)
+    if it.get("outcome") == "ok" and finite(it.get("C")) and it["C"] >= tau - 1e-12 and finite(s) and s > 0:
+        return float(s)
+    return 0.0
+
+
 def aggregate(items: list[dict], cfg: dict) -> dict:
-    """MacroEval over a list of items (families = those with at least one item)."""
+    """MacroEval over a list of items (families = those with at least one item).
+
+    Score is the mean over families of the mean of q_i over every item in the family.
+    S_macro stays the geometric mean over valid items only and is not part of Score.
+    """
     fams = [f for f in FAMILIES if any(it["family"] == f for it in items)]
     per_fam = {}
     for fam in fams:
@@ -371,18 +385,19 @@ def aggregate(items: list[dict], cfg: dict) -> dict:
         per_fam[fam] = {"n": len(its), "n_valid": len(valid),
                         "C_f": mean(it["C"] for it in its),
                         "coverage_f": len(valid) / len(its),
-                        "S_f": {k: geomean(it["s"][k] for it in valid) for k in cfg["lambdas"]}}
+                        "S_f": {k: geomean(it["s"][k] for it in valid) for k in cfg["lambdas"]},
+                        "Q_f": {k: mean(credit(it, k, cfg["tau"]) for it in its) for k in cfg["lambdas"]}}
     n_valid = sum(it["valid"] for it in items)
     c_macro = mean(per_fam[f]["C_f"] for f in fams)
     cov_macro = mean(per_fam[f]["coverage_f"] for f in fams)
     s_macro = {k: geomean(per_fam[f]["S_f"][k] for f in fams) for k in cfg["lambdas"]}
+    score = {k: mean(per_fam[f]["Q_f"][k] for f in fams) for k in cfg["lambdas"]}
     return {
         "n_items": len(items), "n_valid": n_valid,
         "coverage": n_valid / len(items) if items else None,
         "coverage_macro": cov_macro, "C_macro": c_macro,
         "S_macro": s_macro,
-        "score": {k: (s * c_macro * cov_macro if s is not None else 0.0) if items else None
-                  for k, s in s_macro.items()},
+        "score": score,
         "n_families": len(fams), "n_families_valid": sum(per_fam[f]["n_valid"] > 0 for f in fams),
         "families": per_fam,
     }
@@ -514,26 +529,46 @@ def agent_rows(render, pooled: bool = True) -> list[str]:
 
 
 def table_macroeval(res: dict, meta: dict) -> str:
+    scores = {set_name(a, m): res["sets"][set_name(a, m)]["deployable"]["score"]["blend"]
+              for a, _ in AGENTS for m, _ in MODES}
+    # An unchanged run of the original kernels is valid on every model at 1x.
+    scores["baseline"] = 1.0
+    ranks = ranking(scores)
+    best = min(ranks.values()) if ranks else None
+
     def cells(a: str, m: str) -> list[str]:
         src = res["agents"][a] if m == "pooled" else res["sets"][set_name(a, m)]
         d, w = src["deployable"], src["all_winners"]
+        score, rank = fn(d["score"]["blend"], 3), str(ranks[set_name(a, m)])
+        if ranks[set_name(a, m)] == best:
+            score, rank = f"\\textbf{{{score}}}", f"\\textbf{{{rank}}}"
         return [f"{d['n_valid']}/{d['n_items']}", fn(d["coverage_macro"]), fn(d["C_macro"]),
                 fx(d["S_macro"]["blend"]), fx(d["S_macro"]["thr"]), fx(d["S_macro"]["lat"]),
-                fn(d["score"]["blend"]),
+                score, rank,
                 f"{w['n_valid']}/{w['n_items']}", fn(w["coverage_macro"])]
 
+    n = meta["n_items"]
+    baseline = (
+        "\\midrule",
+        f"\\multicolumn{{2}}{{@{{}}l}}{{Unchanged baseline}} & {n}/{n} & 1.00 & 1.00 & "
+        f"1.00$\\times$ & 1.00$\\times$ & 1.00$\\times$ & 1.000 & {ranks['baseline']} & "
+        f"{n}/{n} & 1.00 \\\\",
+    )
     lines = [
         header_comment(meta),
-        "\\begin{tabular}{@{}ll rrr rrr r rr@{}}",
+        "% Score is the arithmetic MacroEval (invalid models contribute 0). "
+        "Rank includes the unchanged baseline (analytical 1x); S_macro is the valid-only geometric diagnostic.",
+        "\\begin{tabular}{@{}ll rrr rrr rr rr@{}}",
         "\\toprule",
-        " & & \\multicolumn{7}{c}{\\textbf{Deployable subset}} & \\multicolumn{2}{c}{\\textbf{All winners}} \\\\",
-        "\\cmidrule(lr){3-9}\\cmidrule(lr){10-11}",
-        " & & & & & \\multicolumn{3}{c}{$S_{\\mathrm{macro}}$} & & & \\\\",
+        " & & \\multicolumn{8}{c}{\\textbf{Deployable subset}} & \\multicolumn{2}{c}{\\textbf{All winners}} \\\\",
+        "\\cmidrule(lr){3-10}\\cmidrule(lr){11-12}",
+        " & & & & & \\multicolumn{3}{c}{$S_{\\mathrm{macro}}$} & & & & \\\\",
         "\\cmidrule(lr){6-8}",
         "Agent & Mode & Valid & Cov$_{\\mathrm{macro}}$ & $C_{\\mathrm{macro}}$ & $\\lambda{=}0.5$ & Thr. & Lat."
-        " & Score & Valid & Cov$_{\\mathrm{macro}}$ \\\\",
+        " & Score & Rank & Valid & Cov$_{\\mathrm{macro}}$ \\\\",
         "\\midrule",
         *agent_rows(cells, pooled=False),  # main-text table: per-mode rows only (space)
+        *baseline,
         "\\bottomrule",
         "\\end{tabular}",
         "",
@@ -645,7 +680,7 @@ def table_sensitivity(sens: dict, meta: dict) -> str:
                 sc, rk, n = d["agent_scores"][a], d["agent_ranks"][a], len(d["agent_ranks"])
             else:  # ranked among candidate sets
                 sc, rk, n = d["set_scores"][set_name(a, m)], d["set_ranks"][set_name(a, m)], len(d["set_ranks"])
-            out += [fn(sc), f"{rk}/{n}"]
+            out += [fn(sc, 3), f"{rk}/{n}"]
         return out
 
     lines = [

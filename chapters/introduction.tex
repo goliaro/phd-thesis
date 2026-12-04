@@ -12,39 +12,37 @@ This serial loop is memory-bandwidth bound and leaves most of a GPU's compute id
 At the \emph{scheduling} layer, a cluster decides \emph{how to split its GPUs} across the workloads that share a base model: latency-critical inference requests that arrive in bursts, and throughput-oriented work such as finetuning that could absorb the slack between bursts.
 At the \emph{kernel} layer, every operator in the model ultimately runs as a GPU kernel, and \emph{how that kernel is written} for a given operator and a given accelerator determines the ceiling that the layers above it can reach.
 
-Historically, the decisions at each of these layers were made statically, or by hand, by people with scarce expertise.
-Serving systems decoded one token at a time because the dependency structure of autoregressive generation seemed to require it.
-Operators partitioned their clusters into an inference pool and a finetuning pool, provisioning the inference pool for peak demand.
-Kernel engineers wrote and tuned each operator for each GPU generation, and the frameworks everyone uses ship the result of that effort.
-This arrangement worked while the pieces stood still.
-They no longer do.
+Existing LLM stacks leave substantial performance untapped across these three layers because each layer still relies on coarse abstractions.
+At the decoding layer, serving engines step one token at a time, or speculate a single fixed-length sequence, regardless of how uncertain or predictable the current context is.
+At the scheduling layer, cluster managers partition GPUs at the level of dedicated pools or whole jobs, while training frameworks retain activations across coarse computation graphs that prevent finetuning from sharing memory with inference.
+At the kernel layer, where coding agents are increasingly used to adapt operators to new models and accelerators, benchmarks model production coarsely through isolated synthetic sandboxes, and agents sit at two coarse extremes of a structure-versus-freedom spectrum: rigidly scripted pipelines that stall outside their recipe, or unguided open-ended loops that burn thousands of trials.
 
-\paragraph{Rapid change at every layer.}
-Model architectures change every few months: mixture-of-experts routing, linear attention, state-space scans, multi-token prediction heads, low-bit quantization, and multimodal fusion each introduce operators that have no mature kernels on the day they appear.
-Hardware changes just as fast, and each generation reshuffles the tradeoffs among memory bandwidth, tensor-core throughput, on-chip memory, and communication; a kernel that was excellent on one GPU is often mediocre on the next.
-Applications change fastest of all.
-Agentic workloads issue many dependent model calls to complete a single user-visible task, so per-call latency compounds, contexts grow long, and consecutive calls repeat large fractions of their output.
-The deployment pattern has changed too: platforms now offer inference and finetuning against the same models as services, and the demand for each fluctuates independently.
-Expert-driven optimization cannot keep up with three moving targets at once.
-The scarce resource in LLM serving is no longer only GPU hours; it is the engineering attention needed to re-optimize each layer every time something above or below it changes.
+\paragraph{Variation online and across deployments.}
+Coarse abstractions suffice only when workloads, models, and hardware hold still, and in modern LLM systems none of them do.
+Online, within a running deployment, conditions change from request to request and from step to step.
+Workload entropy shifts across tasks and within a single generation, from structured, predictable agent calls to open-ended reasoning, while latency-critical inference traffic arrives in sharp bursts alongside parameter-efficient finetuning jobs against the same base models.
+Across deployments, the targets beneath the serving stack shift as well.
+New model architectures introduce mixture-of-experts routing, linear attention, state-space scans, multi-token prediction heads, low-bit quantization, and multimodal fusion, each changing how operators compose inside a model.
+Each GPU generation reshuffles memory bandwidth, tensor-core instructions, on-chip memory, and asynchronous execution, so a kernel tuned for one accelerator often underperforms on the next.
+When serving runtimes act only on whole sequences and whole jobs, and kernel agents train against coarse sandboxes or search at the extremes of rigid scripts and unguided loops, the stack cannot adapt cleanly to this variation: it leaves GPU capacity idle online and lags behind new models and hardware across deployments.
 
 \section{Thesis Statement}
 \label{intro:sec:statement}
 
-This dissertation argues that the serving stack should make these decisions itself:
+This dissertation argues that fine-grained optimizations across the serving and kernel stack are the key to building adaptive, high-performance LLM systems:
 
 \begin{quote}
-\emph{The optimization decisions that determine the efficiency of LLM serving, which tokens to compute next, how to share GPUs between workloads, and how to write the kernels, should be automated at runtime by models, workload history, and agents, with verification preserving the correctness and service guarantees that production deployments require.
-Such automation is necessary because model architectures, hardware platforms, and application requirements evolve faster than expert-only optimization workflows can scale.}
+\emph{Fine-grained optimizations across token decoding, GPU scheduling, production-aligned kernel environments, and question-steered kernel agents enable adaptive LLM systems that substantially improve latency, throughput, and hardware utilization across dynamic workloads, evolving model architectures, and new GPU generations, without compromising exactness, composability, or service-level objectives.}
 \end{quote}
 
 Two ideas in this statement carry the weight.
-The first is \emph{automation at runtime}: rather than fixing a decision at design time, the system makes it continuously, from a cheap source of information that is available while serving, such as a smaller model, the history of previous outputs, the current mix of requests, or a coding agent's own experiments.
-The second is \emph{verification}: an automatically made decision may be wrong, so each system in this thesis pairs its automated proposal with a check that is exact where correctness is at stake and that enforces the service objective where latency is.
-Speculated tokens are verified against the LLM so that its output distribution is unchanged.
-Finetuning work is admitted only when inference deadlines are safe.
-Agent-written kernels are scored on captured production inputs, inside the models they came from, against the kernels those models actually ship.
-The combination is what makes automation deployable: the cheap proposal supplies the speed, and the verifier supplies the guarantee.
+The first is \emph{fine-grained optimization}: at the runtime layers, replacing single-token decoding and job-level GPU pools with token trees, variable-depth suffix matches, pruned backward subgraphs, and token-level co-serving exposes idle GPU compute and capacity that dynamic workloads can immediately use; at the kernel layer, aligning the evaluation and training environment with the fine-grained realities of production serving and steering coding agents with targeted questions at decision points, rather than scripting every step or leaving open-ended search unguided, makes agents efficient enough to adapt kernels across model architectures and GPU generations.
+Finer granularity both unlocks hardware efficiency that coarse designs waste and gives the surrounding LLM system the degrees of freedom to adapt.
+The second is \emph{preserving production guarantees}: speedups only matter in production if they come without degrading model outputs, end-to-end composability, or latency objectives.
+Where an optimization is speculative, as in \SpecInfer and \SuffixDecoding, parallel tree verification ensures that the LLM's output distribution is unchanged.
+Where an optimization is deterministic, as in \FlexLLM, compiler transformations preserve exact training semantics by construction and the hybrid scheduler admits finetuning tokens only within the slack left by inference deadlines.
+Where code is synthesized by agents, as in \FastKernels and \KernelSeek, candidates are validated on captured production inputs across the compositional hierarchy and end to end inside the models they came from, against the kernels those models actually ship.
+Fine-grained optimization unlocks the performance and adaptivity, and these guarantees make the resulting systems deployable in production.
 
 \section{Approach}
 \label{intro:sec:approach}
@@ -54,16 +52,16 @@ The combination is what makes automation deployable: the cheap proposal supplies
 \begin{tikzpicture}[
   layer/.style={draw, rounded corners, fill=gray!4, text width=0.92\linewidth, align=left, inner sep=8pt, font=\small}
 ]
-\node[layer] (dec) {\textbf{Decoding layer}\quad\textit{which tokens to compute next}\\[3pt]
+\node[layer] (dec) {\textbf{Decoding layer}\quad\textit{from single tokens and fixed sequences to token trees}\\[3pt]
   \SpecInfer (\Cref{ch:specinfer}): small models propose a token tree; the LLM verifies it in one pass.\\
-  \SuffixDecoding (\Cref{ch:suffixdecoding}): suffix trees over prior outputs propose tokens with no draft model.};
-\node[layer, below=6pt of dec] (sch) {\textbf{Scheduling layer}\quad\textit{how to share GPUs between workloads}\\[3pt]
-  \FlexLLM (\Cref{ch:flexllm}): a token-level scheduler co-serves inference and finetuning on the same GPUs, admitting finetuning tokens only when inference SLOs are safe.};
-\node[layer, below=6pt of sch] (ker) {\textbf{Kernel layer}\quad\textit{how to write the kernels}\\[3pt]
-  \FastKernels (\Cref{ch:fastkernels}): a production-faithful benchmark that verifies agent-written kernels.\\
-  \KernelSeek (\Cref{ch:kernelseek}): a question-driven coding agent that writes them.};
+  \SuffixDecoding (\Cref{ch:suffixdecoding}): suffix trees over prior outputs draft match-scaled trees with no draft model.};
+\node[layer, below=6pt of dec] (sch) {\textbf{Scheduling layer}\quad\textit{from dedicated GPU pools to token-level co-serving}\\[3pt]
+  \FlexLLM (\Cref{ch:flexllm}): fine-grained graph pruning and a token-level scheduler co-serve inference and finetuning on shared GPUs while enforcing inference SLOs.};
+\node[layer, below=6pt of sch] (ker) {\textbf{Kernel layer}\quad\textit{from coarse sandboxes and agent extremes to aligned, question-steered agents}\\[3pt]
+  \FastKernels (\Cref{ch:fastkernels}): fine-grained production alignment to benchmark and train composable kernel agents.\\
+  \KernelSeek (\Cref{ch:kernelseek}): question-driven steering at decision points between scripted and open-ended agents.};
 \end{tikzpicture}
-\caption{The three layers of the LLM serving stack addressed in this thesis, the decision automated at each, and the systems that automate it.}
+\caption{The three layers of the LLM stack addressed in this thesis, the shift from coarse designs to fine-grained optimizations at each layer, and the systems that realize it.}
 \label{intro:fig:stack}
 \end{figure}
 
@@ -80,8 +78,8 @@ The result is that one expensive forward pass yields several tokens instead of o
 
 \SuffixDecoding (\Cref{ch:suffixdecoding}) asks what the cheapest possible speculator is.
 In agentic workloads, where an agent's consecutive calls regenerate long overlapping stretches of text, the answer turns out to be \emph{no model at all}.
-\SuffixDecoding maintains suffix trees over previous outputs and the current request, matches the current context against them on the CPU in tens of microseconds per token, and builds a compact speculation tree whose depth adapts to how confident the match is.
-Long, frequent matches justify aggressive speculation; weak matches fall back to conservative drafting or to a model-based speculator.
+\SuffixDecoding maintains suffix trees over previous outputs and the current request, matches the current context against them on the CPU in tens of microseconds per token, and builds a compact speculation tree whose depth adapts to match confidence and thus to the entropy of the workload.
+Long, frequent matches in low-entropy regimes justify aggressive speculation; weak matches in higher-entropy regimes fall back to conservative drafting or to a model-based speculator.
 The LLM verifies the tree exactly as before.
 This treats the history of a workload as a first-class resource: prior outputs are not logs but an execution cache for the inference that follows.
 
@@ -89,19 +87,19 @@ This treats the history of a workload as a first-class resource: prior outputs a
 Inference and parameter-efficient finetuning (PEFT) of the same base model share almost all of their computation: the frozen base weights are identical, and the forward pass of a finetuning token is the same as that of an inference token.
 Yet production clusters keep them on separate GPUs, because the coarse sharing mechanisms available, time slicing or spatial partitioning, cannot protect bursty inference latency from a long-running training job.
 \FlexLLM (\Cref{ch:flexllm}) makes the sharing decision at the granularity where demand actually changes: tokens, not jobs.
-A set of static compilation optimizations, \emph{dependent parallelization} and \emph{graph pruning}, cuts the activation memory of PEFT so that it fits alongside inference, and a runtime \emph{hybrid token scheduler} fills each serving iteration with inference tokens first and finetuning tokens opportunistically, so that finetuning consumes exactly the capacity that inference leaves idle.
-The scheduler is the verifier here: it admits finetuning work only to the extent that inference service-level objectives remain satisfied.
+A set of static compilation optimizations, \emph{dependent parallelization} and \emph{graph pruning}, cuts the activation memory of PEFT so that it fits alongside inference, and a runtime \emph{hybrid token scheduler} fills each serving iteration with inference tokens first and finetuning tokens opportunistically, so that finetuning consumes the capacity that inference leaves idle.
+Because the compiler passes are exact and the scheduler admits finetuning tokens only within available SLO headroom, co-serving keeps inference latency safe without speculation or rollback.
 
-\paragraph{Kernels: let agents write them, and verify what they write.}
-The kernel layer is where expert bandwidth is scarcest, and it is the layer where LLM coding agents have begun to help.
-But an agent that is evaluated in a sandbox learns to win in a sandbox.
-Existing kernel benchmarks score single kernels on synthetic inputs against weak baselines, and kernels that win there often fail to transfer into vLLM, SGLang, or the attention libraries that production serving actually runs.
-\FastKernels (\Cref{ch:fastkernels}) is the verifier the kernel layer was missing: a benchmark and minimal inference framework whose 384 tasks are derived top-down from 47 real model architectures, whose interfaces match the production modules they replace, whose inputs are captured from real model executions, and whose scoring runs every candidate end to end inside the model it came from, against the kernels that model ships with.
-Its compositional hierarchy, from primitive operators through fused operators and layers to full models, exposes failures that flat benchmarks cannot: a kernel that wins in isolation and breaks once the kernels beneath it change.
+\paragraph{Kernels: align the environment with production, and steer agents at decision points.}
+Letting an LLM stack adapt to new model architectures and new GPU generations requires making coding agents efficient at generating fast, correct GPU kernels, and that requires fine-grained design in both the environment that scores them and the agent loop itself.
+Existing kernel benchmarks model production coarsely: single kernels on synthetic inputs, simplified interfaces, no compilation stack or KV cache, and independent task levels that never compose.
+\FastKernels (\Cref{ch:fastkernels}) builds an evaluation and training environment with fine-grained production alignment across 384 tasks from 47 real architectures: production-matched module interfaces, captured workload inputs, real compilation stacks (\texttt{torch.compile} and CUDA graphs), paged KV caches, continuous batching, multi-GPU tensor-parallel concurrency, shipped framework baselines, and an executable hierarchy from primitives to full models.
+This alignment both reveals why sandbox wins fail to transfer, with isolated speedups of up to 6.6$\times$ shrinking to at most 1.25$\times$ end to end and 37\% of layer-level winners breaking upon composition, and guides agents, for instance via sequential optimization over frozen lower-level winners, to produce kernels that deliver real speedups over production when composed (raising valid composed layer winners from 45 to 80).
 
-\KernelSeek (\Cref{ch:kernelseek}) is the agent.
-Where the prevailing approach equips an autonomous agent with ever more tools, profilers, disassemblers, retrieval, and lessons, \KernelSeek gives a general-purpose coding agent a minimal harness that enforces a verifiable goal and supplies \emph{direction} instead: a short question at a decision point, first from a human and then from a bank of questions the agent applies to itself.
-On the same task and hardware, a tool-rich autonomous agent plateaued at half the speed of FlashAttention-3 after 133 steps; \KernelSeek surpassed it, and went on to produce dependency-free attention kernels for Hopper and Blackwell GPUs that outperform the hand-written libraries they were measured against.
+\KernelSeek (\Cref{ch:kernelseek}) optimizes the agent itself along the scripted-versus-open-ended spectrum.
+Scripted agents fix every step via a learned policy or optimization menu and stall where the recipe fails; open-ended agents leave the search unguided and pay for that freedom in thousands of wasted trials, even when equipped with parsed profilers, disassembly, retrieval, and lesson stores.
+\KernelSeek reaches a better tradeoff through fine-grained, question-driven steering: a general-purpose coding agent paired with a minimal per-scenario harness receives short, hypothesis-posing questions only at key decision points, first from a human and then from a reusable question bank it applies to itself, while remaining free between them.
+On the same task and hardware, a tool-rich autonomous agent plateaued at half the speed of FlashAttention-3 after 133 steps; \KernelSeek achieved much higher efficiency and produced dependency-free attention kernels for Hopper and Blackwell GPUs that reach 1.16$\times$ FlashAttention-3 and 1.46$\times$ FlashAttention-4.
 Analyzing the traces shows that every large gain followed a question that moved the agent to a different layer of the system or rejected a limit it had claimed, never one that handed it information.
 
 \section{Contributions}
@@ -110,7 +108,7 @@ Analyzing the traces shows that every large gain followed a question that moved 
 This dissertation makes the following contributions.
 
 \begin{enumerate}[leftmargin=*, itemsep=3pt]
-\item \textbf{A unifying argument} that the optimization decisions of the LLM serving stack should be automated at runtime by models, workload history, and agents, paired with verification, and a demonstration of that argument at the decoding, scheduling, and kernel layers.
+\item \textbf{A unifying argument} that fine-grained optimizations enable adaptive LLM systems to achieve substantially lower latency, higher throughput, and higher GPU utilization without sacrificing exactness, composability, or service-level objectives, demonstrated across the decoding, scheduling, and kernel layers.
 
 \item \textbf{\SpecInfer}, the first system to organize speculated tokens as a tree and verify the whole tree against the LLM in one pass. It introduces tree attention and tree-based parallel decoding, and multi-step speculative sampling with a proof that it preserves the LLM's output distribution. \SpecInfer outperforms existing serving systems by 1.5--2.8$\times$ for distributed inference and 2.6--3.5$\times$ for offloading-based inference, with no loss in generation quality.
 
@@ -118,7 +116,7 @@ This dissertation makes the following contributions.
 
 \item \textbf{\SuffixDecoding}, a model-free, repetition-aware speculative decoding method for agentic workloads. Its suffix-tree speculator drafts tokens on the CPU with no GPU overhead and adapts speculation length to match confidence. It decodes up to 2.8$\times$ faster than state-of-the-art model-based methods on standard benchmarks and reduces end-to-end task completion time on SWE-Bench-style agent workloads by up to 4.5$\times$.
 
-\item \textbf{\FastKernels}, a production-faithful benchmark and lightweight inference framework for LLM-based kernel generation agents, with 384 tasks from 47 architectures across 8 categories, production-matched interfaces, captured inputs, end-to-end validation, and a deployment-grounded leaderboard. Its seed evaluation of five representative agents, totaling 6{,}900 agent-hours, shows kernel-level speedups of up to 6.6$\times$ shrinking to at most 1.25$\times$ end to end, and shows that kernel-level scores mis-rank agents.
+\item \textbf{\FastKernels}, a production-grounded benchmark for LLM-based GPU kernel generation agents, with 384 tasks from 47 architectures across 8 categories, production-matched interfaces, captured workloads, compositional L1--L4 levels, end-to-end validation, and a deployment-grounded leaderboard. Its seed evaluation of five representative agents, totaling 6{,}900 agent-hours, shows kernel-level speedups of up to 6.6$\times$ shrinking to at most 1.25$\times$ end to end, and shows that kernel-level scores mis-rank agents.
 
 \item \textbf{\KernelSeek}, a question-driven kernel optimization agent, and the finding that direction, not equipment, is what deep kernel targets require. It produced single-file attention kernels with no library dependencies that are correct on all 182 benchmark scenarios per architecture and reach 1.16$\times$ FlashAttention-3 on Hopper and 1.46$\times$ FlashAttention-4 on Blackwell, together with a released question bank and the full traces behind it.
 \end{enumerate}
@@ -129,13 +127,13 @@ This dissertation makes the following contributions.
 \Cref{ch:background} provides the background that the rest of the thesis assumes: transformer inference and why decoding underutilizes GPUs, the serving systems that form our baselines, speculative decoding, parameter-efficient finetuning and LLM platforms, agentic workloads, GPU kernels, and LLM agents for kernel generation.
 Each subsequent chapter carries its own related work.
 
-The next three chapters address the runtime layers of the stack.
+The next three chapters show how fine-grained optimizations let a serving system adapt online to dynamic workloads.
 \Cref{ch:specinfer} presents \SpecInfer and tree-based speculative inference and verification.
-\Cref{ch:flexllm} presents \FlexLLM and the co-serving of inference and finetuning.
+\Cref{ch:flexllm} presents \FlexLLM and token-level co-serving of inference and finetuning.
 \Cref{ch:suffixdecoding} presents \SuffixDecoding and model-free speculation for agentic workloads; it is placed after \FlexLLM because it builds on the tree-based verification of \Cref{ch:specinfer} and motivates the agentic setting that the remaining chapters inhabit.
 
-The following two chapters move from using models to optimize the serving stack to using agents to build it.
-\Cref{ch:fastkernels} presents \FastKernels and the problem of evaluating kernel agents against production.
+The following two chapters show how fine-grained benchmarking and direction let the kernel layer adapt across model architectures and GPU generations.
+\Cref{ch:fastkernels} presents \FastKernels and compositional, production-faithful evaluation of kernel agents.
 \Cref{ch:kernelseek} presents \KernelSeek and question-driven kernel optimization.
 \Cref{ch:conclusion} concludes with the lessons that cut across the five systems and the directions they open.
 

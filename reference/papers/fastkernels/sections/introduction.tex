@@ -22,7 +22,7 @@ The result is an open leaderboard that ranks agents by what survives deployment,
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/overview.pdf}
-\caption{\textbf{\fastkernels{} overview.} Tasks derived from 47 real architectures (bottom left) form a compositional L1--L4 hierarchy with production interfaces (top left) and run inside validated production model executions (center). Candidates are scored by capture, kernel-level bench, and end-to-end eval, aggregated by \textsc{MacroEval} (right); optimized kernels deploy directly or transfer into vLLM and SGLang (bottom right).}
+\caption{\textbf{\fastkernels{} overview.} Tasks derived from 47 real architectures (bottom left) form a compositional L1--L4 hierarchy with production interfaces (top left) and run inside validated production model executions (center). Candidates are scored by capture, kernel-level bench, and end-to-end eval, aggregated by \textsc{MacroEval} (right). A winning kernel substitutes for the production kernel it matches (bottom right).}
 \label{fig:overview}
 \end{figure*}
 
@@ -39,5 +39,5 @@ Unlike flat benchmarks, the primitives-to-models hierarchy exposes \emph{composi
 Kernel-level scoring on captured production shapes, with collectives on real tensor-parallel groups, and end-to-end scoring inside full models.
 
 \item \textbf{A deployment-grounded leaderboard.}
-\textsc{MacroEval} ranks agents by calibrated correctness, coverage, and end-to-end speedup across model families. Our seed evaluation of five representative agents shows kernel-level speedups of up to $6.6\times$ shrinking to at most $1.25\times$ end to end, and kernel-level scores that mis-rank agents (Section~\ref{sec:eval-e2e}; Appendix~\ref{app:leaderboard}).
+\textsc{MacroEval} ranks agents by end-to-end speedup across model families, assigning zero to every model that fails to execute or falls below the correctness threshold. Our seed evaluation of five representative agents shows kernel-level speedups of up to $6.6\times$ shrinking to at most $1.25\times$ end to end, and kernel-level scores that mis-rank agents (Section~\ref{sec:eval-e2e}; Appendix~\ref{app:leaderboard}).
 \end{enumerate}

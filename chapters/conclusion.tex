@@ -1,8 +1,8 @@
 \chapter{Conclusion and Future Directions}
 \label{ch:conclusion}
 
-This dissertation set out from a simple observation: the decisions that determine how efficiently a large language model is served, which tokens to compute next, how to share GPUs between workloads, and how to write the kernels, were being made statically or by hand, and the models, hardware, and applications around them were changing faster than hand-made decisions could follow.
-It argued that these decisions should instead be made by the serving stack itself, at runtime, from cheap sources of information such as smaller models, workload history, and coding agents, and that automated proposals become deployable only when they are paired with verification that preserves correctness and service guarantees.
+This dissertation set out from a simple observation: LLM systems operate under conditions that vary online across requests and across deployments as models and hardware evolve, and existing stacks leave substantial performance on the table because they rely on coarse abstractions across decoding, scheduling, kernel benchmarking, and agent control.
+It argued that fine-grained optimizations across token decoding, GPU scheduling, production-aligned kernel environments, and question-steered kernel agents enable adaptive LLM systems that deliver lower latency, higher throughput, and higher hardware utilization without compromising exactness, composability, or service-level objectives.
 The preceding chapters developed this argument at three layers of the stack.
 This chapter summarizes what was built, draws out the lessons that cut across the five systems, is explicit about what the thesis does not establish, and describes the directions it opens.
 
@@ -22,7 +22,7 @@ At the scheduling layer, \FlexLLM (\Cref{ch:flexllm}) showed that inference and 
 Dependent parallelization and graph pruning shrank the memory footprint of finetuning by up to 80\% so that it could coexist with inference, and the hybrid token scheduler filled each iteration with inference tokens first and finetuning tokens only as capacity allowed.
 Finetuning throughput improved by 1.9--4.8$\times$ under heavy inference load and 2.5--6.8$\times$ under light load while inference SLOs held at up to 20 requests per second.
 
-At the kernel layer, \FastKernels (\Cref{ch:fastkernels}) supplied the verifier that LLM kernel agents had been missing.
+At the kernel layer, \FastKernels (\Cref{ch:fastkernels}) supplied the production-faithful benchmark that LLM kernel agents had been missing.
 Its 384 tasks are derived from 47 real architectures, carry production module interfaces, run on inputs captured from real executions, and are scored end to end inside the models they came from against the kernels those models ship with.
 Its seed evaluation of five agents over 6{,}900 agent-hours showed kernel-level speedups of up to 6.6$\times$ shrinking to at most 1.25$\times$ end to end, 37\% of layer-level winners breaking once their own lower-level kernels were active, and kernel-level scores mis-ranking agents.
 The benchmark that evaluates an agent determines what the agent learns to do, and a benchmark that does not look like production produces agents that do not help production.
@@ -37,19 +37,18 @@ Across the traces, every large gain followed a question that moved the agent to 
 Five systems at three layers share more than a thesis statement.
 The following lessons recur across them and are, we believe, the durable content of this dissertation.
 
-\paragraph{Cheap proposals plus exact verification is a general pattern.}
-Each system separates the work of \emph{proposing} an optimization from the work of \emph{checking} it, and spends freely on the first because the second is cheap and exact.
-Small models and suffix trees propose tokens; a single LLM forward pass verifies them.
-A scheduler proposes finetuning tokens; an SLO check admits them.
-A coding agent proposes kernels; captured inputs, end-to-end execution, and production baselines verify them.
-The pattern works because verification is almost always cheaper than generation, and because an exact verifier makes the quality of the proposer a matter of performance rather than correctness.
-That is what allows the proposer to be as cheap, as approximate, or as unconventional as a suffix tree or a language model.
-
 \paragraph{The right granularity is usually finer than the one the system was built around.}
-\FlexLLM's gains came from scheduling tokens where previous systems scheduled jobs.
-\SpecInfer's came from verifying trees where previous systems verified sequences.
-\SuffixDecoding's came from adapting speculation length per request where previous methods fixed it.
-In each case the coarse granularity was an artifact of how the system had been engineered, not a requirement of the problem, and moving to the finer one exposed slack that had been invisible.
+\SpecInfer's gains came from speculating and verifying token trees where previous systems decoded single tokens or single sequences.
+\SuffixDecoding's came from scaling speculation depth to each suffix match where previous model-free methods fixed it.
+\FlexLLM's came from pruning backward graphs at the operator level and scheduling individual tokens where previous clusters partitioned whole jobs or GPUs.
+\FastKernels aligned kernel evaluation and training with the fine-grained details of production serving, including module composition, compilation stacks, KV caches, and multi-GPU concurrency, where previous benchmarks modeled kernels as isolated synthetic sandboxes, and \KernelSeek steered coding agents with short questions at decision points rather than locking in a coarse step-by-step script or leaving an open-ended search unguided.
+In each case the coarse boundary was an artifact of how earlier systems had been engineered, not a requirement of the problem, and moving to the finer one exposed idle capacity, composability, and search efficiency that turned directly into speedups while letting the system adapt.
+
+\paragraph{Where candidates are uncertain, cheap proposals plus exact verification unlock aggressive optimization.}
+When an optimization cannot be guaranteed ahead of time, separating the work of \emph{proposing} a candidate from the work of \emph{checking} it lets a system try aggressive options safely.
+Small models and suffix trees propose tokens, and a single LLM forward pass verifies them; a coding agent proposes kernels, and captured inputs, end-to-end execution, and production baselines validate them.
+The pattern works whenever checking is cheaper than finding the right answer directly, because an exact check turns proposer quality into a matter of performance rather than correctness.
+That is what allows the proposer to be as cheap, as approximate, or as unconventional as a suffix tree or a language model.
 
 \paragraph{Workload history is a systems resource.}
 Serving systems log what they generate and then discard it.
@@ -61,7 +60,7 @@ We expect this resource to grow in importance as agentic workloads, which repeat
 An agent optimizes whatever it is scored on.
 When the score came from isolated kernels on synthetic inputs against weak baselines, agents learned to win there and lost in production.
 When the score came from captured inputs inside full models against shipped kernels, the same agents looked very different, and the rankings among them changed.
-For automation driven by learning or search, the evaluation harness is not a measurement instrument after the fact; it is the specification of the problem, and it deserves the same engineering care as the system it evaluates.
+When an agent optimizes through search or iterative refinement, the evaluation harness is not a measurement instrument after the fact; it is the specification of the problem, and it deserves the same engineering care as the system it evaluates.
 
 \paragraph{For hard targets, direction beats equipment.}
 The prevailing response to a stalled agent is to give it more: profilers, disassembly, retrieval, stored lessons.
@@ -72,7 +71,7 @@ This suggests that the scarce ingredient in agent-driven systems optimization is
 \section{Limitations}
 \label{conclusion:sec:limitations}
 
-The thesis demonstrates its argument at three layers but does not integrate them into a single self-optimizing stack; the title's ``toward'' is deliberate.
+The thesis demonstrates its argument at three layers but does not integrate them into a single adaptive system.
 The five systems were built and evaluated independently, and the interactions among them, such as how an agent-written attention kernel changes the cost model that a speculation tree is tuned against, remain unexplored.
 
 Each system also has limits of its own, discussed in its chapter.
@@ -98,17 +97,17 @@ An agent that turns profiler output into questions it asks itself, and that spen
 \paragraph{Verification as the bottleneck.}
 As proposers get cheaper, verification becomes the dominant cost.
 Verifying a token tree is one forward pass, but verifying a kernel end to end inside a model is hours of GPU time, and the composition effects that \FastKernels exposed mean that a kernel verified in isolation is not verified at all.
-Making verification cheap and compositional, so that a change to one kernel can be checked against the layers above it without re-running every model, is a prerequisite for agents that optimize production systems continuously rather than offline.
+Making verification cheap and compositional, so that a change to one kernel can be checked against the layers above it without re-running every model, is a prerequisite for adapting production kernel stacks continuously rather than offline.
 
 \paragraph{Beyond serving.}
 The pattern of this thesis is not specific to inference.
-Training stacks make the same kinds of hand-made decisions, about parallelization strategies, communication schedules, and kernels, under the same churn.
+Training stacks face the same tension between coarse static configurations, across parallelization strategies, communication schedules, and kernels, and workloads and hardware that shift beneath them.
 Non-NVIDIA accelerators face the kernel problem in a more acute form, since their libraries are younger and their expert communities smaller, and an agent that can target them from a production-faithful harness would change which hardware is practical to deploy.
 
 \section{Closing Remarks}
 \label{conclusion:sec:closing}
 
-The efficiency of LLM serving used to be a question of how much expert attention could be brought to bear on each layer of the stack.
-This thesis has argued, and demonstrated at the decoding, scheduling, and kernel layers, that it can instead be a question of how well the stack proposes optimizations for itself and how rigorously it checks them.
-Models speculating for larger models, histories speculating for agents, schedulers filling the slack between bursts, and agents writing the kernels that run it all are, in the end, the same idea: let the system make the decision, and verify it.
-We believe this is the shape that self-optimizing serving will take, and that the systems presented here are early instances of it.
+Conventional LLM stacks leave performance behind when serving engines step one token at a time, clusters dedicate separate GPU pools to each workload, kernel benchmarks model production as an isolated sandbox, and kernel agents sit at the extremes of rigid scripts or unguided search.
+This thesis has argued, and demonstrated at the decoding, scheduling, and kernel layers, that fine-grained optimizations enable adaptive LLM systems that turn that untapped capacity into lower latency and higher throughput without giving up correctness or service-level objectives.
+Token trees verified in a single pass, suffix lookups scaled to workload entropy, inference and finetuning interleaved token by token, kernel environments aligned with the fine-grained realities of production serving, and coding agents steered by questions at decision points are instances of the same principle: optimize at the granularity where variation and bottlenecks live so the system adapts across workloads, models, and accelerators.
+We believe this is the foundation on which adaptive LLM systems will be built, and that the systems presented here chart a practical path to it.

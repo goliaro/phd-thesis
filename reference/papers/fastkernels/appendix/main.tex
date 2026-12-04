@@ -269,13 +269,46 @@ The replay does not model speculative decoding, so only the first check applies 
 \texttt{fastkernels bench} loads every report of a capture and deduplicates cases across reports by (constructor recipe, forward record).
 When an operator has more than five distinct cases (the default budget), it keeps the smallest, median, and largest by total input elements and fills the remaining slots with the most frequently called cases, so the selection covers the size range rather than only the hot decode shape.
 On the default B200 capture this yields 582 benchmarked cases over the 154 operator classes defined in the 133 target tasks.
+Re-benching the frozen candidates from all five agents and three modes at 10 and 25 cases per operator leaves the conclusions unchanged (Table~\ref{tab:case-budget}).
+Correct operators fall from 1{,}519 to 1{,}481, and the median speedup of operators that pass at both 5 and 25 cases stays about $1.00\times$ the 5-case speedup.
+Independent and sequential order is AKO, Claude Code, Codex, KDA, Dr.~Kernel at every budget, and Claude Code remains ahead of KDA at every level.
+In composed mode the 5-case geomeans are $3.19\times$ (AKO) and $3.18\times$ (Claude Code); Claude Code is slightly ahead at 10 and 25 cases.
+The end-to-end leaderboard is not computed from this screen: it runs the full models.
+The 25-case re-score of all 15 entries took about 3 hours.
+
+\begin{table}[H]
+  \centering
+  \caption{\textbf{Kernel-tier case budget.} Frozen candidates re-benched at 5, 10, and 25 cases per operator. \emph{Correct}: operators that pass every non-skipped case.}
+  \label{tab:case-budget}
+  \small
+  \begin{tabular}{@{}rrr@{}}
+  \toprule
+  Cases per operator & Scenarios & Correct operators \\
+  \midrule
+  5  & 7{,}136  & 1{,}519 \\
+  10 & 11{,}896 & 1{,}499 \\
+  25 & 25{,}070 & 1{,}481 \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Compile and CUDA graphs.}
+The reported kernel tier is eager.
+Re-benching the frozen composed and sequential candidates under \texttt{torch.compile} and CUDA-graph replay, on the same cases, makes 90 of the 952 operators that passed eager fail, 59 of them while the operator is being compiled or a CUDA graph is being captured.
+The order is unchanged, with AKO and Claude Code ahead of KDA and Dr.~Kernel last.
+On the composed and sequential drops, this catches 11 of 55 compilation-conflict drops and 13 of 63 engine-shape drops.
+On the deployed model's shapes, it catches 10 of 83 compilation-conflict drops and 36 of 127 engine-shape drops.
+One compilation drop has no row in its model's bench.
+The rest still pass in isolation, 73 of those 83 and 91 of the 127.
+A shape absent from the bench cannot be caught by compiling the bench.
+The end-to-end tier is where the whole compiled model is measured.
 
 \paragraph{Input materialization.}
 Floating-point inputs are drawn from a standard normal (FP8 inputs are clamped normals cast to FP8) and masks are all ones.
 Integer tensors are made valid for the call: cumulative sequence-length vectors are rebuilt as partitions consistent with the query and key token counts, token and position indices are bounded by the vocabulary size and maximum position, expert indices by the expert count, and slot mappings and block tables by the cache they index.
 Captured non-contiguous layouts are reproduced with the recorded strides.
 Baseline and candidate share randomly initialized weights; quantized weights (block-scaled FP8, NVFP4, MXFP4) are produced with the model's own quantization and weight-preparation routines, so kernels see the layouts they would see after checkpoint loading.
-For data-dependent operators such as MoE dispatch, whose control flow depends on input values (Appendix~\ref{sec:eval-input-capture}), the kernel tier can instead replay golden inputs captured from real end-to-end executions, so that correctness and performance are measured on the tensors the model actually produces.
+For operators with data-dependent control flow, where which experts, sparse positions, or tiles execute depends on input values (Appendix~\ref{sec:eval-input-capture}, Table~\ref{tab:golden-tasks}), the kernel tier can instead replay golden inputs captured from real end-to-end executions.
 Cases whose inputs the baseline rejects, or whose baseline output is all zeros (so that a stub would pass), are skipped.
 The all-reduce and row-parallel linear run in an NCCL group spawned with world size equal to the capture's TP degree, with every rank executing the same seeded cases.
 
@@ -296,7 +329,80 @@ Each operator runs in its own process, where the harness checks the identity of 
 
 Many production operators have data-dependent control flow---which experts, sparse blocks, cache slots, or communication paths execute is determined by the input.
 We isolate this effect on a well-known case: the first MoE gate of Qwen3-VL-30B-A3B-Instruct-FP8 (Figure~\ref{fig:moe-input-capture}). Random tensors yield a near-uniform gate (Gini $0.232$); random token IDs over-concentrate load and identify different hot experts from real WildChat requests (Gini $0.480$ vs.\ $0.339$; only $4 / 16$ shared hot experts).
-\fastkernels{}'s capture-and-replay path therefore rewards data-dependent kernels on the tensors production requests actually create, rather than on synthetic control flow: the kernel tier can replay golden inputs captured from real end-to-end executions (Appendix~\ref{app:capture}), and the end-to-end tier runs real requests.
+The kernel tier can replay golden inputs captured from real end-to-end executions (Appendix~\ref{app:capture}).
+The end-to-end tier runs the real requests.
+Table~\ref{tab:golden-tasks} lists the operators whose executed experts, sparse positions, or tiles depend on input values, and Table~\ref{tab:golden-containers} lists the L2 and L3 tasks that call one.
+\emph{Tensors} counts the inputs of that call that make the choice.
+On the default set these are the MoE paths of GPT-OSS, Kimi-Linear, Qwen3-Next, and Qwen3-VL.
+
+\begin{table}[H]
+  \centering
+  \caption{\textbf{Operators with data-dependent control flow.} The launch reads these tensors to decide which experts, sparse positions, or tiles run.
+  \emph{Tensors} counts those inputs.}
+  \label{tab:golden-tasks}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}llrl@{}}
+  \toprule
+  Task & Level & Tensors & What selects the work \\
+  \midrule
+  \texttt{MoeGroupedGemm} & L1 & 2 & \texttt{expert\_ids}, sorted token ids \\
+  \texttt{TrtllmFp8MoE} & L2 & 1 & \texttt{topk\_ids} \\
+  \texttt{TrtLlmBf16MoE} & L2 & 1 & router logits, experts inside the kernel \\
+  \texttt{Mxfp4MoE} & L2 & 1 & gating output, experts inside the kernel \\
+  \texttt{TrtLlmMxfp4MoE} & L2 & 1 & router logits, experts inside the kernel \\
+  \texttt{TrtllmFp4MoE} & L2 & 1 & router logits, experts inside the kernel \\
+  \texttt{FlashInferMLASparseDecode} & L1 & 1 & \texttt{topk\_slots} \\
+  \texttt{FlashMLASparsePrefill} & L1 & 1 & sparse indices \\
+  \texttt{SparseMM} & L1 & 1 & sparse matrix \\
+  \texttt{SegmentCSR} & L1 & 1 & segment offsets \\
+  \texttt{GaussianTileIntersection} & L1 & 2 & projected means and radii \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption{\textbf{L2 and L3 tasks that call an operator with data-dependent control flow.}
+  \emph{Tensors} counts the inputs of this task that feed that operator, not the tensors of the operator itself.
+  \emph{Default} is the 11-model set.}
+  \label{tab:golden-containers}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{@{}llrll@{}}
+  \toprule
+  Task & Level & Tensors & Contains & Default \\
+  \midrule
+  \texttt{FusedExperts} & L2 & 1 & \texttt{MoeGroupedGemm} & yes \\
+  \texttt{VllmFusedExperts} & L2 & 1 & \texttt{MoeGroupedGemm} & no \\
+  \texttt{DeepSeekMoE} & L2 & 1 & \texttt{TrtllmFp4MoE}, \texttt{VllmFusedExperts} & no \\
+  \texttt{Gemma4MoE} & L2 & 1 & \texttt{FusedExperts} & no \\
+  \texttt{GptOssMoE} & L2 & 1 & \texttt{Mxfp4MoE}, \texttt{TrtLlmMxfp4MoE} & yes \\
+  \texttt{JambaMoE} & L2 & 1 & \texttt{FusedExperts} & no \\
+  \texttt{KimiMoE} & L2 & 1 & \texttt{TrtLlmBf16MoE}, \texttt{FusedExperts} & yes \\
+  \texttt{MixtralMoE} & L2 & 1 & \texttt{TrtLlmBf16MoE}, \texttt{FusedExperts} & no \\
+  \texttt{Qwen3MoE} & L2 & 1 & \texttt{FusedExperts} & yes \\
+  \texttt{SharedExpertMoE} & L2 & 1 & \texttt{TrtLlmBf16MoE}, \texttt{FusedExperts} & yes \\
+  \texttt{DeepSeekMLAAttention} & L2 & 1 & \texttt{MLAAttention} & no \\
+  \texttt{MLAAttention} & L2 & 1 & sparse MLA decode and prefill & no \\
+  \texttt{LightGCNPropagation} & L2 & 1 & \texttt{SparseMM} & no \\
+  \texttt{GaussianSplatRender} & L2 & 5 & \texttt{GaussianTileIntersection} & no \\
+  \texttt{SerializedPooling} & L2 & 1 & \texttt{SegmentCSR} & no \\
+  \midrule
+  \texttt{DeepSeekDecoderLayer} & L3 & 1 & \texttt{DeepSeekMoE}, \texttt{DeepSeekMLAAttention} & no \\
+  \texttt{Gemma4DecoderLayer} & L3 & 1 & \texttt{Gemma4MoE} & no \\
+  \texttt{GptOssDecoderLayer} & L3 & 1 & \texttt{GptOssMoE} & yes \\
+  \texttt{JambaAttentionDecoderLayer} & L3 & 1 & \texttt{JambaMoE} & no \\
+  \texttt{JambaMambaDecoderLayer} & L3 & 1 & \texttt{JambaMoE} & no \\
+  \texttt{KimiLinearDecoderLayer} & L3 & 1 & \texttt{KimiMoE} & yes \\
+  \texttt{MixtralDecoderLayer} & L3 & 1 & \texttt{MixtralMoE} & no \\
+  \texttt{Qwen3MoEDecoderLayer} & L3 & 1 & \texttt{Qwen3MoE} & yes \\
+  \texttt{Qwen3NextDecoderLayer} & L3 & 1 & \texttt{SharedExpertMoE} & yes \\
+  \bottomrule
+  \end{tabular}%
+  }
+\end{table}
 
 \section{Experimental Details}
 \label{app:experimental}
@@ -322,7 +428,7 @@ Figures~\ref{fig:eval-thr-breakdown} and~\ref{fig:eval-lat-breakdown} plot the p
 For each row we list the production reference, the public workload mix, the geometric mean of throughput and latency speedups over that mix, and the alignment metric against the reference.
 Autoregressive rows summarize mean prefix-match length and exact-match rate across throughput scenarios; cosine, top-1, box/label, NLL, and pass flags are reported as published by the corresponding harness.
 If a model has no latency workload, Lat.\ is ``---''.
-Per-row geometric means match the aggregator used in \textsc{MacroEval} (Section~\ref{sec:metrics}) and in Section~\ref{sec:eval-results}.
+Per-row geometric means match the within-model workload aggregation used by \textsc{MacroEval} (Section~\ref{sec:metrics}) and by Section~\ref{sec:eval-results}. The leaderboard then averages models arithmetically.
 
 \subsection{Blackwell (B200) Results}
 \label{app:reference_perf_b200}
@@ -606,12 +712,15 @@ This implies a re-release at least every four months, sooner on newer hardware w
 We chose agents to cover the three lines of work that currently produce the strongest kernels.
 From the KernelBench ecosystem we run Dr.~Kernel~\citep{drkernel}, one of its most recent agents; of the others we tried, KernelAgent~\citep{kernelagent} did not reproduce its reported results in our setting, and the rest assume KernelBench's single-file tasks with a self-contained reference and cannot load production-shaped modules that require configuration objects, KV-cache wrappers, packed quantized weights, or a distributed context.
 From the MLSys 2026 FlashInfer AI Kernel Generation Contest~\citep{mlsys26contest}, whose tasks were drawn from production LLM workloads and scored against FlashInfer's expert kernels, we run KDA~\citep{kda}, whose full-agent entry placed first on MoE, second on DSA, and third on GDN, and AKO~\citep{ako} (its AKO4X harness was adapted by the GEMM People entry, which placed second on MoE), whose release reports beating the FlashInfer expert kernels on 9 of 10 operator families on B200.
-Finally, we run Claude Code and Codex~\citep{codex} directly, with no harness.
-Because KDA and AKO drive the same Claude model as our Claude Code runs (KDA adds a GPT reviewer), comparing them with Claude Code isolates the contribution of the harness.
+Finally, we run Claude Code and Codex~\citep{codex} out of the box, as vanilla coding-agent baselines.
+KDA and AKO call the same Claude model from their own planning and review loops, and KDA also calls a GPT reviewer.
+Under those default configurations they spend more tokens (Table~\ref{tab:agent-cost}).
+This is a comparison of the full systems with the vanilla agents.
 
 \paragraph{Configurations.}
 Table~\ref{tab:agent-config} summarizes how each agent was run.
-All agents receive the same task: the baseline module, its captured cases, and \texttt{fastkernels bench} on a GPU that is leased only while they benchmark or profile.
+All agents receive the baseline module, its captured cases, and \texttt{fastkernels bench} on a GPU that is leased only while they benchmark or profile.
+The task prompts are in Appendix~\ref{app:prompts}.
 A candidate becomes a \emph{winner} only if every non-skipped case passes and its geometric-mean speedup is at least $1\times$; an unchanged baseline that passes counts as correct at $1\times$ but not as a fast$_1$ win.
 The independent campaign optimizes all 133 operators in standalone mode; the sequential campaign regenerates the 86 L2 and L3 operators on top of the frozen lower-level winners.
 
@@ -636,6 +745,8 @@ The independent campaign optimizes all 133 operators in standalone mode; the seq
 
 \paragraph{Budget and the number of agents.}
 Table~\ref{tab:agent-cost} reports what each agent spent: 6{,}914 agent-hours and 41.9B tokens (266M output tokens) in total, of which Claude Code, KDA, and AKO account for 1{,}763, 2{,}512, and 2{,}234 agent-hours.
+Each agent runs in its default configuration, through every phase of that configuration.
+A shared token cap would stop the multi-phase agents mid-round, and repeating whole rounds until the token totals match was beyond this campaign.
 These are the budgets at which such agents are used in practice: the MLSys 2026 contest gave teams 13 weeks, from the release of the starter kit (January 22) to the kernel deadline (April 24), to optimize five kernels~\citep{mlsys26contest}.
 A leaderboard that samples many models for a few turns per task is far cheaper per entry, but it measures a different system than the long-horizon agents practitioners deploy, and the ranking of those agents is what \fastkernels{} is meant to report.
 Each additional long-horizon agent costs about 2{,}000 agent-hours and 8--22B tokens on the default set.
@@ -658,6 +769,91 @@ The AKO authors also report that, during the contest, search-based methods perfo
   \setlength{\tabcolsep}{4pt}
   \input{tables/agent_cost.tex}
 \end{table}
+
+\section{Agent Prompts}
+\label{app:prompts}
+
+Placeholders (\texttt{LEVEL}, \texttt{STEM}, \texttt{CLASS\_NAMES}, \texttt{SHAPES}, \texttt{FROZEN}) are filled per operator.
+Claude Code and Codex receive the same prompt.
+KDA's three phase prompts share the preamble below; only the phase goal changes.
+After each draft, KDA calls Humanize's \texttt{/humanize:gen-plan} and then \texttt{/humanize:start-rlcr-loop --yolo --max 2 --codex-model openai-gpt-5.6-sol:high docs/plan.md}.
+We add no reviewer prompt of our own.
+AKO's master and sub-agent prompts are the FastKernels wrappers below, not the contest template.
+
+\noindent\begin{minipage}{\linewidth}
+\paragraph{Claude Code and Codex.}
+\mbox{}\par
+\begin{lstlisting}
+Optimize the FastKernels operator in this workspace.
+Operator: L<LEVEL>/<STEM>, classes <CLASS_NAMES>.
+Baseline (read-only): baseline.py.
+Deliverable: candidate/L<LEVEL>/<STEM>.py, seeded from the
+baseline; same class names and __init__/forward signatures.
+Captured shapes: docs/shapes.md.
+<SHAPES> <FROZEN>
+Match the baseline under fastkernels bench (shared random
+weights, captured shapes/dtypes) and minimize latency.
+Write the compute yourself; do not call a finished vendor
+kernel. You have no GPU. Validate with python validate.py
+(it leases the GPUs). Other CUDA work: python with_gpu.py
+[--all] -- <cmd>. Do not set CUDA_VISIBLE_DEVICES.
+Do not edit baseline.py or validate.py. Do not copy a
+finished solution. Do not read other operators' candidate/
+or farm raw_candidates/ or win_candidates/. Stop when
+validate.py is correct and further edits do not improve
+geomean latency.
+\end{lstlisting}
+\end{minipage}
+
+\noindent\begin{minipage}{\linewidth}
+\paragraph{KDA, shared preamble.}
+\mbox{}\par
+\begin{lstlisting}
+Develop a custom GPU kernel that minimizes latency while
+matching the FastKernels baseline. Allowed: CUDA C++
+(torch.utils.cpp_extension.load_inline), Triton, or CuTe.
+Operator <STEM>, level L<LEVEL>, classes <CLASS_NAMES>.
+Baseline baseline.py (do not edit). Deliverable:
+candidate/L<LEVEL>/<STEM>.py with the same signatures.
+Shapes: <SHAPES> <FROZEN>.
+Correctness: fastkernels bench, shared random weights.
+Performance: minimize latency on the captured shapes.
+No GPU. python validate.py leases the bench GPUs.
+Other CUDA work: python with_gpu.py [--all] -- <cmd>.
+Record commits in benchmark.csv and candidates in
+solutions.jsonl. Use KernelWiki and ncu-report-skill.
+Do not copy an external solution or read other operators'
+candidates. Before implementing, write docs/draft.md and
+stop. Prepare to run /humanize:gen-plan on that draft.
+\end{lstlisting}
+\end{minipage}
+
+\paragraph{KDA phase goals.}
+Phase 1: read the baseline and shapes and plan the first correct candidate; correctness before speed.
+Phase 2: start from the best Phase 1 candidate; rank directions with profiling (fusion, memory traffic, launch overhead, occupancy, backend) and explore each for at most five iterations.
+Phase 3: start from the best Phase 2 candidate; specialize for the captured shapes only where a measured win justifies the complexity.
+
+\noindent\begin{minipage}{\linewidth}
+\paragraph{AKO master.}
+\mbox{}\par
+\begin{lstlisting}
+Steer one frozen-harness Mode-2 round for L<LEVEL>/<STEM>.
+Do not optimize the kernel. Do not edit campaign.py or the
+benchmark. Do not run campaign.py go.
+1. python campaign.py status.
+2. Read archived ITERATIONS.md and pick a parent
+   (baseline if none).
+3. Pick one direction from prior scores and dead ends.
+4. Write metrics/steer.json as {"parent","direction"}
+   and exit, or {"stop":true} if none remains.
+Frozen winners, if any, are in candidate/L<n>/ for n below
+this level. The sub-agent may import them. Do not edit them.
+\end{lstlisting}
+\end{minipage}
+
+\paragraph{AKO sub-agent.}
+The launched instruction is: run Mode-2 phase 1 in the chosen direction, read \texttt{CLAUDE.md}, and optimize until that direction is exhausted.
+\texttt{CLAUDE.md} says: optimize \texttt{solution/kernel.py} for this operator; preserve class names and \texttt{forward} contracts; baseline and shapes are given; bench with \texttt{bash scripts/bench.sh}; record every labeled bench in \texttt{ITERATIONS.md}; write the compute yourself; do not edit the benchmark, baseline, or frozen lower-level winners.
 
 \section{Additional Kernel-Level Results}
 \label{app:fastp}
@@ -689,9 +885,16 @@ Table~\ref{tab:kernel-composition} compares the same operators across the three 
 
 Qwen3-VL-235B uses 200 requests per throughput workload and 32 correctness samples; GLA and OpenFold3 were re-run on cloud B200 nodes after a harness fix, and Codex's sets on a separate B200 node (its Llama baseline throughput is within 0.02\% of the other node's). Every set's speedups and discrepancies are relative to the baseline measured in the same run.
 OpenFold3 runs eagerly and deterministically, so its noise run reproduces the reference bit for bit while its diffusion sampling amplifies any numerical change; its $g_i$ therefore comes from a calibration run that instead disables cuBLAS reduced-precision bf16 reductions, a benign numerical change.
+Drop-and-retry uses one budget for every agent.
+Each attempt is a fresh process with a 3-hour timeout, and the search stops after 16 attempts.
+Probes use 8 requests per workload, and a subset is kept only after the full workloads pass.
+A crash that names a candidate file drops that kernel, the innermost candidate frame in the last traceback.
+Otherwise the active kernels are bisected.
+If neither half fails alone, the failure is left unresolved and the model has no deployable subset (\emph{Not conv.}\ in Table~\ref{tab:e2e-drops}).
+A run whose mean discrepancy exceeds 0.5 is treated as broken and bisected the same way.
 Table~\ref{tab:e2e-drops} counts the kernels each set requests and keeps across models, and why kernels were dropped; \emph{Ind.\,+\,Seq.} pools an agent's two sets.
 Table~\ref{tab:e2e-per-model} lists, for every model and agent set, the outcome of the all-winners run and of the deployable subset, the number of dropped kernels, the throughput and latency speedups and the mean correctness discrepancy $\bar d$, next to the model's noise floor ($\bar d$ of the noise run and the calibrated $g_i$).
-Table~\ref{tab:e2e-sensitivity} reports the agent ranking under $0.5\times$--$2\times$ scaling of the correctness thresholds $g_i$ and $f_i$.
+Table~\ref{tab:e2e-sensitivity} reports the agent ranking under $0.5\times$--$2\times$ scaling of the correctness thresholds $g_i$ and $f_i$. Those ranks are among agent entries only; the unchanged baseline in Table~\ref{tab:e2e-macroeval} scores 1 at every threshold and is omitted.
 
 \begin{table}[H]
   \centering
@@ -706,7 +909,7 @@ Table~\ref{tab:e2e-sensitivity} reports the agent ranking under $0.5\times$--$2\
 
 \begin{table}[H]
   \centering
-  \caption{\textbf{End-to-end results per model.} AW\,/\,Dep.: status of the all-winners run and of the deployable subset (n.c.: no deployable subset within the attempt budget); Drop: dropped kernels; $s_{\mathrm{thr}}$, $s_{\mathrm{lat}}$: throughput and latency speedup of the deployable subset over the production baseline; $\bar d$: mean per-sample discrepancy; $^\ddagger$: $g_i$ from the benign-numerics calibration run instead of the noise run.}
+  \caption{\textbf{End-to-end results per model.} AW\,/\,Dep.: status of the all-winners run and of the deployable subset (n.c.: no deployable subset within the attempt budget); Drop: dropped kernels; $s_{\mathrm{thr}}$, $s_{\mathrm{lat}}$: throughput and latency speedup of the deployable subset over the production baseline; $\bar d$: mean per-sample discrepancy; $^\dagger$: the deployable run finished with $C_i < \tau_i$, so it contributes zero; $^\ddagger$: $g_i$ from the benign-numerics calibration run instead of the noise run.}
   \label{tab:e2e-per-model}
   \scriptsize
   \setlength{\tabcolsep}{2pt}
@@ -719,6 +922,38 @@ Table~\ref{tab:e2e-sensitivity} reports the agent ranking under $0.5\times$--$2\
   \label{tab:e2e-sensitivity}
   \small
   \input{tables/e2e_sensitivity.tex}
+\end{table}
+
+For each model with a standard task score, the accepted deployment with the lowest $C_i$ matches the unchanged baseline on that score (Table~\ref{tab:task-quality}).
+Every 95\% interval contains zero.
+YOLOv10n is one of two accepted runs with mean discrepancy $0.040$; the other is Oasis, KDA independent.
+Oasis has no standard task metric for these outputs.
+OpenFold3's accepted runs have mean discrepancy $0.112$--$0.157$, at or below its benign-numerics floor $g_i = 0.157$.
+GLA's accepted runs have mean discrepancy at most $0.009$, and $C \ge 0.98$ on the worst.
+Llama 3.1, Kimi-Linear, Qwen3-VL, and BGE-M3 already have $C \ge 0.99$ on every accepted run.
+At $\tau = 0.95$, KDA Independent scores $0.997$ ($10/11$; Oasis rejected) and at $\tau = 0.99$ it scores $0.738$ ($7/11$).
+The unchanged baseline scores $1.000$, so at both thresholds KDA remains the top agent and does not exceed the baseline.
+Of the four runs below, only YOLOv10n is rejected at $0.95$; all four are rejected at $0.99$.
+Their task scores do not move, which is why the leaderboard keeps $\tau = 0.9$.
+
+\begin{table}[H]
+  \centering
+  \caption{\textbf{Task score of the lowest-$C_i$ accepted deployment} for each model with a standard task metric, against the unchanged baseline on the same inputs. Intervals are 95\% paired bootstrap. gpt-oss uses low reasoning effort in both arms.}
+  \label{tab:task-quality}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{@{}lllrrrl@{}}
+  \toprule
+  Model & Deployment & Task & $n$ & Baseline & Deployed & $\Delta$ (95\% CI) \\
+  \midrule
+  Qwen3-Next-80B & Dr.~Kernel ind. & GSM8K acc., \% & 1319 & 94.92 & 94.54 & $-0.38$ ($-1.14,+0.38$) \\
+  gpt-oss-120b & Claude Code seq. & GSM8K acc., \% & 1319 & 93.40 & 94.09 & $+0.68$ ($-0.38,+1.74$) \\
+  FLUX.1-dev & KDA ind. & CLIPScore & 200 & 27.29 & 27.25 & $-0.04$ ($-0.11,+0.04$) \\
+  YOLOv10n & Codex seq. & COCO box AP, \% & 5000 & 30.98 & 30.95 & $-0.03$ ($-0.12,+0.09$) \\
+  \bottomrule
+  \end{tabular}%
+  }
 \end{table}
 
 \section{Leaderboard and Submission Portal}

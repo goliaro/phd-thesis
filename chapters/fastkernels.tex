@@ -21,8 +21,8 @@ They therefore reward kernels that are fast in isolation but brittle in deployed
 
 This chapter introduces \FastKernels, a benchmark of \textbf{384 tasks} drawn from 47 representative architectures across 8 categories, whose kernels suffice to reimplement \textbf{94.6\% (472/499)} of HuggingFace Transformers architectures with outputs matching the native implementations.
 Each task mirrors the interface of the corresponding production module and is scored against the kernels production frameworks ship, and tasks form a compositional hierarchy, from primitives to full models, in which higher-level modules import lower-level ones.
-Candidates are scored at the kernel level and end to end inside the models they come from, on the production execution path, and \textsc{MacroEval} aggregates calibrated correctness, coverage, and speedup into a leaderboard.
-Seeding it with five representative agents (6{,}900 agent-hours), we find that kernel-level speedups of $1.6$--$6.6\times$ shrink to \textbf{at most $1.25\times$} end to end, \textbf{only 20\%} of winning kernel sets run correctly as-is, and kernel-level scores \textbf{mis-rank agents}: Claude Code matches or beats KDA at every level in isolation, yet KDA scores $3\times$ higher end to end.
+Candidates are scored at the kernel level and end to end inside the models they come from, on the production execution path, and \textsc{MacroEval} ranks entries by family-macro average end-to-end speedup while assigning zero to models that fail to execute or fall below the correctness threshold.
+Seeding it with five representative agents (6{,}900 agent-hours), we find that kernel-level speedups of $1.6$--$6.6\times$ shrink to \textbf{at most $1.25\times$} end to end, \textbf{only 20\%} of winning kernel sets run correctly as-is, and kernel-level scores \textbf{mis-rank agents}: Claude Code matches or beats KDA at every level in isolation, yet KDA scores $2\times$ higher end to end.
 The benchmark and its evaluation scripts are open source.\footnote{\url{https://github.com/Snowflake-AI-Research/fastkernels}}
 
 \paragraph{Our approach.}
@@ -38,7 +38,7 @@ The result is an open leaderboard that ranks agents by what survives deployment,
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/fastkernels/overview.pdf}
-\caption{\textbf{\FastKernels overview.} Tasks derived from 47 real architectures (bottom left) form a compositional L1--L4 hierarchy with production interfaces (top left) and run inside validated production model executions (center). Candidates are scored by capture, kernel-level bench, and end-to-end eval, aggregated by \textsc{MacroEval} (right); optimized kernels deploy directly or transfer into vLLM and SGLang (bottom right).}
+\caption{\textbf{\FastKernels overview.} Tasks derived from 47 real architectures (bottom left) form a compositional L1--L4 hierarchy with production interfaces (top left) and run inside validated production model executions (center). Candidates are scored by capture, kernel-level bench, and end-to-end eval, aggregated by \textsc{MacroEval} (right). A winning kernel substitutes for the production kernel it matches (bottom right).}
 \label{fastkernels:fig:overview}
 \end{figure}
 
@@ -55,7 +55,7 @@ Unlike flat benchmarks, the primitives-to-models hierarchy exposes \emph{composi
 Kernel-level scoring on captured production shapes, with collectives on real tensor-parallel groups, and end-to-end scoring inside full models.
 
 \item \textbf{A deployment-grounded leaderboard.}
-\textsc{MacroEval} ranks agents by calibrated correctness, coverage, and end-to-end speedup across model families. Our seed evaluation of five representative agents shows kernel-level speedups of up to $6.6\times$ shrinking to at most $1.25\times$ end to end, and kernel-level scores that mis-rank agents (\Cref{fastkernels:sec:eval-e2e}).
+\textsc{MacroEval} ranks agents by end-to-end speedup across model families, assigning zero to every model that fails to execute or falls below the correctness threshold. Our seed evaluation of five representative agents shows kernel-level speedups of up to $6.6\times$ shrinking to at most $1.25\times$ end to end, and kernel-level scores that mis-rank agents (\Cref{fastkernels:sec:eval-e2e}).
 \end{enumerate}
 
 The rest of this chapter is organized as follows.
@@ -345,13 +345,43 @@ The replay does not model speculative decoding, so only the first check applies 
 \texttt{fastkernels bench} loads every report of a capture and deduplicates cases across reports by (constructor recipe, forward record).
 When an operator has more than five distinct cases (the default budget), it keeps the smallest, median, and largest by total input elements and fills the remaining slots with the most frequently called cases, so the selection covers the size range rather than only the hot decode shape.
 On the default B200 capture this yields 582 benchmarked cases over the 154 operator classes defined in the 133 target tasks.
+Re-benching the frozen candidates from all five agents and three modes at 10 and 25 cases per operator leaves the conclusions unchanged (\Cref{fastkernels:tab:case-budget}).
+Correct operators fall from 1{,}519 to 1{,}481, and the median speedup of operators that pass at both 5 and 25 cases stays about $1.00\times$ the 5-case speedup.
+Independent and sequential order is AKO, Claude Code, Codex, KDA, Dr.~Kernel at every budget, and Claude Code remains ahead of KDA at every level.
+In composed mode the 5-case geomeans are $3.19\times$ (AKO) and $3.18\times$ (Claude Code); Claude Code is slightly ahead at 10 and 25 cases.
+The end-to-end leaderboard is not computed from this screen: it runs the full models.
+The 25-case re-score of all 15 entries took about 3 hours.
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Kernel-tier case budget.} Frozen candidates re-benched at 5, 10, and 25 cases per operator. \emph{Correct}: operators that pass every non-skipped case.}
+  \label{fastkernels:tab:case-budget}
+  \small
+  \begin{tabular}{@{}rrr@{}}
+  \toprule
+  Cases per operator & Scenarios & Correct operators \\
+  \midrule
+  5  & 7{,}136  & 1{,}519 \\
+  10 & 11{,}896 & 1{,}499 \\
+  25 & 25{,}070 & 1{,}481 \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Compile and CUDA graphs.}
+The reported kernel tier is eager.
+Re-benching the frozen composed and sequential candidates under \texttt{torch.compile} and CUDA-graph replay, on the same cases, makes 90 of the 952 operators that passed eager fail, 59 of them while the operator is being compiled or a CUDA graph is being captured.
+The order is unchanged, with AKO and Claude Code ahead of KDA and Dr.~Kernel last.
+On the composed and sequential drops, this catches 11 of 55 compilation-conflict drops and 13 of 63 engine-shape drops.
+On the deployed model's shapes, it catches 10 of 83 compilation-conflict drops and 36 of 127 engine-shape drops; one compilation drop has no row in its model's bench, and the rest still pass in isolation (73 of those 83 and 91 of the 127).
+A shape absent from the bench cannot be caught by compiling the bench; the end-to-end tier is where the whole compiled model is measured.
 
 \paragraph{Input materialization.}
 Floating-point inputs are drawn from a standard normal (FP8 inputs are clamped normals cast to FP8) and masks are all ones.
 Integer tensors are made valid for the call: cumulative sequence-length vectors are rebuilt as partitions consistent with the query and key token counts, token and position indices are bounded by the vocabulary size and maximum position, expert indices by the expert count, and slot mappings and block tables by the cache they index.
 Captured non-contiguous layouts are reproduced with the recorded strides.
 Baseline and candidate share randomly initialized weights; quantized weights (block-scaled FP8, NVFP4, MXFP4) are produced with the model's own quantization and weight-preparation routines, so kernels see the layouts they would see after checkpoint loading.
-For data-dependent operators such as MoE dispatch, whose control flow depends on input values (\Cref{fastkernels:sec:eval-input-capture}), the kernel tier can instead replay golden inputs captured from real end-to-end executions, so that correctness and performance are measured on the tensors the model actually produces.
+For operators with data-dependent control flow, where which experts, sparse positions, or tiles execute depends on input values (\Cref{fastkernels:sec:eval-input-capture}, \Cref{fastkernels:tab:golden-tasks}), the kernel tier can instead replay golden inputs captured from real end-to-end executions.
 Cases whose inputs the baseline rejects, or whose baseline output is all zeros (so that a stub would pass), are skipped.
 The all-reduce and row-parallel linear run in an NCCL group spawned with world size equal to the capture's TP degree, with every rank executing the same seeded cases.
 
@@ -370,16 +400,45 @@ Each operator runs in its own process, where the harness checks the identity of 
 \label{fastkernels:fig:moe-input-capture}
 \end{figure}
 
-Many production operators have data-dependent control flow---which experts, sparse blocks, cache slots, or communication paths execute is determined by the input.
+Many production operators have data-dependent control flow, in which the input determines which experts, sparse blocks, cache slots, or communication paths execute.
 We isolate this effect on a well-known case: the first MoE gate of Qwen3-VL-30B-A3B-Instruct-FP8 (\Cref{fastkernels:fig:moe-input-capture}). Random tensors yield a near-uniform gate (Gini $0.232$); random token IDs over-concentrate load and identify different hot experts from real WildChat requests (Gini $0.480$ vs.\ $0.339$; only $4 / 16$ shared hot experts).
-\FastKernels's capture-and-replay path therefore rewards data-dependent kernels on the tensors production requests actually create, rather than on synthetic control flow: the kernel tier can replay golden inputs captured from real end-to-end executions (\Cref{fastkernels:sec:capture}), and the end-to-end tier runs real requests.
+The kernel tier can replay golden inputs captured from real end-to-end executions (\Cref{fastkernels:sec:capture}), while the end-to-end tier runs the real requests.
+\Cref{fastkernels:tab:golden-tasks} lists the 11 L1 and L2 operators whose executed experts, sparse positions, or tiles depend on input values; 24 L2 and L3 tasks call one of them (on the default set, the MoE paths of GPT-OSS, Kimi-Linear, Qwen3-Next, and Qwen3-VL; see \citet{fastkernels} for the full container list).
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Operators with data-dependent control flow.} The launch reads these tensors to decide which experts, sparse positions, or tiles run.
+  \emph{Tensors} counts those inputs.}
+  \label{fastkernels:tab:golden-tasks}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}llrl@{}}
+  \toprule
+  Task & Level & Tensors & What selects the work \\
+  \midrule
+  \texttt{MoeGroupedGemm} & L1 & 2 & \texttt{expert\_ids}, sorted token ids \\
+  \texttt{TrtllmFp8MoE} & L2 & 1 & \texttt{topk\_ids} \\
+  \texttt{TrtLlmBf16MoE} & L2 & 1 & router logits, experts inside the kernel \\
+  \texttt{Mxfp4MoE} & L2 & 1 & gating output, experts inside the kernel \\
+  \texttt{TrtLlmMxfp4MoE} & L2 & 1 & router logits, experts inside the kernel \\
+  \texttt{TrtllmFp4MoE} & L2 & 1 & router logits, experts inside the kernel \\
+  \texttt{FlashInferMLASparseDecode} & L1 & 1 & \texttt{topk\_slots} \\
+  \texttt{FlashMLASparsePrefill} & L1 & 1 & sparse indices \\
+  \texttt{SparseMM} & L1 & 1 & sparse matrix \\
+  \texttt{SegmentCSR} & L1 & 1 & segment offsets \\
+  \texttt{GaussianTileIntersection} & L1 & 2 & projected means and radii \\
+  \bottomrule
+  \end{tabular}
+\end{table}
 
 \subsection{Kernel-Level and End-to-End Tiers}
 \label{fastkernels:sec:tiers}
 
 \paragraph{Kernel-level tier.}
 The kernel tier rebuilds each candidate next to its baseline from the captured recipe, shares weights, and compares outputs and runtimes on the selected cases, one operator per isolated process with reward-hack checks (\Cref{fastkernels:sec:capture}).
-Values are synthesized from the captured shapes, with offsets, indices, and cache slots kept consistent with the call; for data-dependent operators such as MoE dispatch, \FastKernels additionally replays golden inputs captured from real end-to-end executions, ensuring that both correctness and performance are measured on the actual tensors encountered by the model (\Cref{fastkernels:sec:eval-input-capture}).
+Reported kernel numbers are eager (\Cref{fastkernels:sec:capture} also times the frozen composed and sequential candidates under \texttt{torch.compile} and CUDA-graph replay); the leaderboard uses the end-to-end run, which compiles the model and captures CUDA graphs.
+In the reported kernel runs, values are synthesized from the captured shapes, with offsets, indices, and cache slots kept consistent with the call; for operators with data-dependent control flow, the kernel tier can instead replay golden inputs captured from real end-to-end executions (\Cref{fastkernels:sec:eval-input-capture}, \Cref{fastkernels:tab:golden-tasks}).
+The end-to-end tier evaluates real requests, and the activations that reach each layer.
 
 \paragraph{End-to-end tier.}
 The end-to-end tier swaps a candidate set into full model executions on the production path and real requests, next to a baseline run and a noise run that calibrates correctness thresholds, and produces the \textsc{MacroEval} metrics (\Cref{fastkernels:sec:metrics}).
@@ -452,7 +511,7 @@ C_{i,r} =
 Here $g_i$ is the threshold below which the candidate is indistinguishable from the reference, and $f_i$ is the threshold above which the output is incorrect or unusable.
 Thresholds are fixed before evaluation. $g_i$ is calibrated per model from reference-vs-reference nondeterminism: a \emph{noise run} repeats the production reference in a fresh process with a cold compile cache (re-making every compilation and autotuning choice, as a candidate run does), and $g_i$ is the 95th percentile of its per-sample discrepancy against the reference, with a floor of $10^{-3}$.
 The one exception is OpenFold3, which runs eagerly and deterministically, so that its noise run reproduces the reference bit for bit while its diffusion sampling amplifies any numerical change; its $g_i$ therefore comes from a calibration run that instead disables cuBLAS reduced-precision BF16 reductions, a benign numerical change.
-We set $f_i = 0.5$ for every family---a candidate at least half as far from the reference as an unrelated output receives no credit---and $\tau_i = 0.9$; \Cref{fastkernels:tab:e2e-sensitivity} shows that the ranking is unchanged when $g_i$ and $f_i$ are halved or doubled.
+We set $f_i = 0.5$ for every family (a candidate at least half as far from the reference as an unrelated output receives no credit) and $\tau_i = 0.9$; \Cref{fastkernels:tab:e2e-sensitivity} shows that KDA Independent remains the top entry when $g_i$ and $f_i$ are halved or doubled.
 
 Correctness is averaged over requests, then over items within each family, then over families:
 \begin{equation}
@@ -468,6 +527,7 @@ This macro-family weighting gives each architecture family equal influence and p
 Although calibrated correctness is continuous, deployment requires a hard validity decision for each benchmark item.
 We define $\operatorname{valid}_i = \mathbf{1}(C_i \ge \tau_i)$ for a pre-specified item or family threshold $\tau_i$.
 Items are invalid if they crash, hang, trigger shape or type errors, access memory illegally, produce NaNs, or fall below the correctness threshold.
+A run that does not produce a scored output (a crash, a hang, an empty deployable subset, or a missing result) has $C_i = 0$ and $\operatorname{valid}_i = 0$, and remains in the averages above.
 We report both item-level coverage and macro-family coverage:
 \begin{equation}
 \mathrm{Coverage} = \frac{1}{N}\sum_i \operatorname{valid}_i,
@@ -479,7 +539,7 @@ We report both item-level coverage and macro-family coverage:
 Macro-coverage is the preferred statistic when architecture balance matters.
 
 \paragraph{Throughput--latency speedup.}
-For valid items (invalid items receive no speedup credit), performance is measured against the production reference with a geometric blend of throughput and latency speedups:
+On a run that finishes, performance is measured against the production reference with a geometric blend of throughput and latency speedups:
 \begin{equation}
 s_i =
 \left(s_i^{\mathrm{thr}}\right)^{\lambda}
@@ -494,7 +554,8 @@ s_i^{\mathrm{lat}} =
      {\mathrm{Latency}_{\mathrm{cand},i}}.
 \end{equation}
 The default $\lambda = 0.5$ is neutral: an optimization that improves throughput while equivalently degrading latency receives no net credit, since such gains are workload-dependent tradeoffs rather than universal improvements; users may pre-specify a different $\lambda$.
-Because speedups are multiplicative, \FastKernels aggregates the blended speedups with geometric means.
+A model with only one workload kind uses that kind at every $\lambda$.
+As a diagnostic, \FastKernels also reports the geometric mean of these speedups over valid items only.
 For each family, let $B_f^{\mathrm{valid}} = \{i \in B_f : \operatorname{valid}_i = 1\}$.
 The family-level and macro-geometric speedups are
 \begin{equation}
@@ -511,11 +572,30 @@ S_{\mathrm{macro}} =
 \right),
 \end{equation}
 where $\mathcal{F}_{\mathrm{valid}}$ contains families with at least one valid item.
-A family with no valid item is excluded from speedup aggregation, so incorrect kernels earn no performance credit, and the failure is penalized through macro-coverage instead.
+$S_{\mathrm{macro}}$ is conditional on validity: a family with no valid item is omitted from it, and it is not the ranking score.
 
 \paragraph{Leaderboard.}
-The leaderboard reports $S_{\mathrm{macro}}$, $C_{\mathrm{macro}}$, and $\mathrm{Coverage}_{\mathrm{macro}}$ separately, so users can rank agents by whichever their deployment prioritizes.
-As the default single ranking, \FastKernels uses their product $\mathrm{Score}_{\mathrm{default}} = S_{\mathrm{macro}} \cdot C_{\mathrm{macro}} \cdot \mathrm{Coverage}_{\mathrm{macro}}$, which rewards agents that are simultaneously fast, correct, and broadly applicable, and it also reports throughput-only ($\lambda{=}1$) and latency-only ($\lambda{=}0$) rankings for batched and interactive deployments.
+The leaderboard reports $S_{\mathrm{macro}}$, $C_{\mathrm{macro}}$, and $\mathrm{Coverage}_{\mathrm{macro}}$ separately.
+The default ranking, \textsc{MacroEval}, keeps every evaluated model in a fixed average and gives an invalid result no speedup credit:
+\begin{equation}
+q_i =
+\begin{cases}
+s_i, & \text{if the run executes and } C_i \ge \tau_i, \\
+0, & \text{otherwise,}
+\end{cases}
+\qquad
+\mathrm{Score}
+=
+\frac{1}{|\mathcal{F}|}
+\sum_{f \in \mathcal{F}}
+\frac{1}{|B_f|}
+\sum_{i \in B_f}
+q_i.
+\end{equation}
+The sum is over the fixed set $B_f$, including crashes, empty deployable subsets, and models below $\tau_i$.
+Replacing a valid result with an invalid one replaces a positive $q_i$ with zero, so the score strictly decreases, including when that model was the last valid model in its family; a family with no valid model contributes zero and remains in the average.
+The average is arithmetic because speedups are otherwise aggregated with geometric means: dropping a failure from a geometric mean can raise it, and placing a zero inside a geometric mean collapses it.
+The same average at $\lambda{=}1$ and $\lambda{=}0$ gives the throughput-only and latency-only rankings, and correctness and coverage are not multiplied into the score.
 All speedups are measured empirically against the reference, without speed-of-light or roofline bounds.
 
 \section{Evaluation}
@@ -543,12 +623,13 @@ Every set's speedups and discrepancies are relative to the baseline measured in 
 We chose agents to cover the three lines of work that currently produce the strongest kernels.
 From the KernelBench ecosystem we run Dr.~Kernel~\citep{drkernel}, an RL-trained model and one of its most recent agents; of the others we tried, KernelAgent~\citep{kernelagent} did not reproduce its reported results in our setting, and the rest assume KernelBench's single-file tasks with a self-contained reference and cannot load production-shaped modules that require configuration objects, KV-cache wrappers, packed quantized weights, or a distributed context.
 From the MLSys 2026 FlashInfer AI Kernel Generation Contest~\citep{mlsys26contest}, whose tasks were drawn from production LLM workloads and scored against FlashInfer's expert kernels, we run KDA~\citep{kda}, whose full-agent entry placed first on MoE, second on DSA, and third on GDN, and AKO~\citep{ako} (its AKO4X harness was adapted by the GEMM People entry, which placed second on MoE), whose release reports beating the FlashInfer expert kernels on 9 of 10 operator families on B200.
-Finally, we run Claude Code and Codex~\citep{codex} directly, with no harness.
-Because KDA and AKO drive the same Claude model as our Claude Code runs (KDA adds a GPT reviewer), comparing them with Claude Code isolates the contribution of the harness.
+Finally, we run Claude Code and Codex~\citep{codex} out of the box, as vanilla coding-agent baselines.
+KDA and AKO call the same Claude model from their own planning and review loops, and KDA also calls a GPT reviewer; under those default configurations they spend more tokens (\Cref{fastkernels:tab:agent-cost}), so this compares the full systems with the vanilla agents.
 
 \paragraph{Agent configurations.}
 \Cref{fastkernels:tab:agent-config} summarizes how each agent was run.
-All agents receive the same task: the baseline module, its captured cases, and \texttt{fastkernels bench} on a GPU that is leased only while they benchmark or profile.
+All agents receive the baseline module, its captured cases, and \texttt{fastkernels bench} on a GPU that is leased only while they benchmark or profile.
+Claude Code and Codex receive the same single-session prompt; KDA shares one preamble across three phases (first producing a correct candidate, then profiling-guided exploration of up to five iterations per direction, and finally shape specialization only where measured wins justify the complexity), calling Humanize's plan-generation and two-round Codex review loop after each draft without any custom reviewer prompt; and AKO uses \FastKernels master and sub-agent wrappers for two Mode-2 optimization rounds (verbatim prompt templates are provided in \citet{fastkernels}).
 A candidate becomes a \emph{winner} only if every non-skipped case passes and its geometric-mean speedup is at least $1\times$; an unchanged baseline that passes counts as correct at $1\times$ but not as a fast$_1$ win.
 The independent campaign optimizes all 133 operators in standalone mode; the sequential campaign regenerates the 86 L2 and L3 operators on top of the frozen lower-level winners.
 
@@ -575,6 +656,7 @@ The independent campaign optimizes all 133 operators in standalone mode; the seq
 
 \paragraph{Budget and the number of agents.}
 \Cref{fastkernels:tab:agent-cost} reports what each agent spent: 6{,}914 agent-hours and 41.9B tokens (266M output tokens) in total, of which Claude Code, KDA, and AKO account for 1{,}763, 2{,}512, and 2{,}234 agent-hours, with a median of 6--12 hours per operator.
+Each agent runs in its default configuration, through every phase of that configuration; a shared token cap would stop the multi-phase agents mid-round, and repeating whole rounds until the token totals match was beyond this campaign.
 These are the budgets at which such agents are used in practice: the MLSys 2026 contest gave teams 13 weeks, from the release of the starter kit (January 22) to the kernel deadline (April 24), to optimize five kernels~\citep{mlsys26contest}.
 A leaderboard that samples many models for a few turns per task is far cheaper per entry, but it measures a different system than the long-horizon agents practitioners deploy, and the ranking of those agents is what \FastKernels is meant to report; we therefore evaluate fewer agents than single-turn leaderboards.
 Each additional long-horizon agent costs about 2{,}000 agent-hours and 8--22B tokens on the default set.
@@ -624,10 +706,10 @@ The AKO authors also report that, during the contest, search-based methods perfo
 \label{fastkernels:sec:eval-results}
 
 On the full set, we benchmark every architecture's end-to-end performance (throughput and latency on real workloads) and the correctness of each L1--L4 task against the state-of-the-art production framework for its family (e.g., vLLM for LLMs, SGLang for serving, diffusers for SDXL, FLA for linear-attention recurrences, timm for vision encoders).
-\Cref{fastkernels:fig:eval-e2e} reports the category-level geometric means on B200: gains concentrate in linear attention ($1.45\times$ throughput) and recommendation ($1.51\times$), and the other categories sit near parity.
+\Cref{fastkernels:fig:eval-e2e} reports the category-level geometric means on B200: gains concentrate in linear attention ($1.45\times$ throughput) and recommendation ($1.51\times$), while the other category means are closer to $1\times$.
 References are pinned per release and GPU (vLLM~0.26.0 here); a daily CI job tracks their drift, 1--9\% for the median model over the four months before our pin (\Cref{fastkernels:sec:drift}).
 
-Per architecture, the validation records the production reference, the public workload mix, the geometric mean of throughput and latency speedups over that mix, and an alignment metric against the reference (mean prefix-match length and exact-match rate for autoregressive models; cosine similarity, top-1 agreement, box/label agreement, or pass flags otherwise).
+Per architecture, the validation records the production reference, the public workload mix, the geometric mean of throughput and latency speedups over that mix (matching within-model workload aggregation in \Cref{fastkernels:sec:metrics}, whereas the leaderboard averages models arithmetically), and an alignment metric against the reference (mean prefix-match length and exact-match rate for autoregressive models; cosine similarity, top-1 agreement, box/label agreement, or pass flags otherwise).
 On B200, all 47 architectures run, and every architecture but two passes alignment: DLRMv2 reports a degenerate cosine against TorchRec on its checkpoint (with a maximum absolute difference of 0), and PointTransformerV3 sits just below threshold at feature cosine $0.986$.
 The largest gains come from architectures whose production reference leaves performance on the table (Pi0 $3.1\times$ throughput, RetNet $3.4\times$, ColBERTv2 $3.1\times$, BGE-M3 $2.4\times$, CosyVoice3 $2.3\times$, Mamba $2.1\times$), whereas dense and MoE LLM serving against vLLM and SGLang stays within a few percent of parity in both directions.
 Repeating the run on $8\times$H200 (46 architectures; GLM-5.2 is Blackwell-only) gives the same picture: the throughput geomean is $1.19\times$ on H200 versus $1.22\times$ on B200, the latency geomean is $1.15\times$ on both, the four largest H200 throughput gains (ColBERTv2, RetNet, Pi0, CosyVoice3) are also among the five largest on B200, and LLM serving stays at parity ($0.99\times$); the largest drops relative to B200 are Mamba ($2.10\times \to 1.08\times$) and BGE-M3 ($2.35\times \to 1.37\times$), and YOLOv10 fails alignment on H200, so its speedups there are not like-for-like.
@@ -637,18 +719,19 @@ We refer the reader to the \FastKernels paper~\cite{fastkernels} for the per-arc
 \label{fastkernels:sec:eval-agents}
 
 \paragraph{Agents and modes.}
-We evaluate the five agents of \Cref{fastkernels:sec:eval-setup}: Dr.~Kernel, an RL-trained kernel model from the KernelBench ecosystem; KDA and AKO, long-horizon harnesses behind winning MLSys 2026 FlashInfer contest entries; and Claude Code and Codex, the coding agents these harnesses build on.
+We evaluate the five agents of \Cref{fastkernels:sec:eval-setup}: Dr.~Kernel, an RL-trained kernel model from the KernelBench ecosystem; KDA and AKO, long-horizon harnesses behind winning MLSys 2026 FlashInfer contest entries; and Claude Code and Codex, commercial coding agents run out of the box as vanilla baselines.
 Their campaigns total 6{,}900 agent-hours and 42B tokens (\Cref{fastkernels:tab:agent-cost}).
 Each agent optimizes every L1--L3 operator captured from the default set on B200 (47 L1, 64 L2, and 21 L3 targets) against the human-expert kernels that production frameworks ship.
 L4 tasks are full models, so benchmarking them is the end-to-end evaluation of \Cref{fastkernels:sec:eval-e2e}.
 We bench L1--L3 in three modes:
 \emph{independent} (each operator generated and benched in isolation, over production lower-level kernels),
-\emph{composed} (the independent winners---correct, geomean speedup $\geq 1\times$---activated together, so higher-level kernels run on the agent's own lower-level winners), and
+\emph{composed} (the independent winners, i.e., correct with geomean speedup $\geq 1\times$, activated together so higher-level kernels run on the agent's own lower-level winners), and
 \emph{sequential} (L2 and L3 regenerated on top of the frozen lower-level winners, benched composed).
 
 \paragraph{Results.}
 Four agents reach geomean speedups of $1.6$--$6.6\times$ over the production kernels (\Cref{fastkernels:tab:kernel-levels}), but composition erodes them (\Cref{fastkernels:tab:kernel-composition}): once their children are also agent-generated, 26 of the agents' 71 L3 winners (37\%) fail correctness (13 of 18 for Codex), the surviving L3 winners of KDA and AKO lose 12--14\% of their speedup, and individual modules lose up to 76\% (Claude Code's \texttt{yolov10\_backbone}, $30.3\times \to 7.2\times$).
 Sequential generation makes this an optimization target: it yields 80 correct L3 winners across agents instead of 45 composed, and the sequential L3 kernels of AKO and Codex are $1.48\times$ and $1.35\times$ faster than their composed independent ones.
+Re-benching these frozen candidates at 10 and 25 cases per operator leaves the independent and sequential order unchanged (\Cref{fastkernels:sec:capture}).
 \Cref{fastkernels:fig:kernel-fastp} extends the fast$_1$ and fast$_2$ columns of \Cref{fastkernels:tab:kernel-levels} to every speedup threshold $p$ for the independent mode: the curves separate the agents mostly at L2 and L3, where the long-horizon harnesses keep a large share of targets above $2\times$, while Dr.~Kernel's share decays quickly past parity at every level.
 
 \begin{table}[t]
@@ -726,14 +809,16 @@ Codex & 47 & 0.97$\times$ & 13 & 5 & 1.04$\times$ & 13 & 43 & 0.94$\times$ & 5 &
 \label{fastkernels:sec:eval-e2e}
 
 We deploy each agent's independent and sequential winner sets into the 11 default models (each receiving the kernels it instantiates) and run their real workloads on the production path, next to a baseline run and a noise run (\Cref{fastkernels:sec:metrics}).
-If a set crashes the model or grossly corrupts its outputs, the offending kernel (named in the traceback, else found by bisection) is dropped and the model re-run; the first subset that runs correctly is the agent's \emph{deployable subset}, timed on the full workloads.
+If a set crashes the model or grossly corrupts its outputs, the offending kernel is dropped and the model re-run; the first subset that runs correctly is the agent's \emph{deployable subset}, timed on the full workloads.
+Every agent gets the same drop-and-retry budget of 16 attempts, each a fresh process with a 3-hour timeout: probes use 8 requests per workload, a subset is kept only after the full workloads pass, a crash naming a candidate file drops the innermost candidate frame in the last traceback (otherwise active kernels are bisected, as are runs whose mean discrepancy exceeds $0.5$), and if neither half fails alone the failure is left unresolved (\emph{Not conv.}\ in \Cref{fastkernels:tab:e2e-drops}).
 \Cref{fastkernels:tab:e2e-macroeval} scores both the full winner sets as-is (\emph{all winners}) and the deployable subsets, and \Cref{fastkernels:tab:e2e-drops} counts the kernels each set requests and keeps across models and why kernels were dropped.
 Per model, KDA's sets reach a deployable subset on all 11 models in both modes, whereas Dr.~Kernel, Claude Code, AKO, and Codex fail to converge to one within the attempt budget on 3, 8, 5, and 8 of their 22 (model, set) deployments, respectively; we refer the reader to the \FastKernels paper~\cite{fastkernels} for the per-model outcomes, speedups, and discrepancies of every agent set.
 
 \begin{table}[t]
   \centering
-  \caption{\textbf{End-to-end \textsc{MacroEval} leaderboard on the default set (B200).} \emph{Rank}: position of each agent--mode entry by Score (10 entries).
-  \emph{Valid}: models with $C_i \geq \tau$; macro metrics as in \Cref{fastkernels:sec:metrics}; \emph{Thr.}/\emph{Lat.}: $\lambda{=}1$/$\lambda{=}0$.
+  \caption{\textbf{End-to-end \textsc{MacroEval} leaderboard on the default set (B200).} \emph{Score}: family-macro average of per-model speedups, with invalid models contributing zero (\Cref{fastkernels:sec:metrics}); \emph{Rank}: position among the 10 agent--mode entries and the unchanged baseline, which reuses the original kernels and scores 1 by construction.
+  \emph{Valid}: models with $C_i \geq \tau$.
+  $\mathrm{Cov}_{\mathrm{macro}}$, $C_{\mathrm{macro}}$, and $S_{\mathrm{macro}}$ are diagnostics and are not factors in Score; $S_{\mathrm{macro}}$ is the geometric mean over valid models only, and \emph{Thr.}/\emph{Lat.} are that diagnostic at $\lambda{=}1$/$\lambda{=}0$.
   \emph{Deployable subset}: after dropping the kernels that crash or break the model; \emph{All winners}: every kernel-level winner as-is.}
   \label{fastkernels:tab:e2e-macroeval}
   \small
@@ -747,20 +832,22 @@ Per model, KDA's sets reach a deployable subset on all 11 models in both modes, 
 \cmidrule(lr){6-8}
 Agent & Mode & Valid & Cov$_{\mathrm{macro}}$ & $C_{\mathrm{macro}}$ & $\lambda{=}0.5$ & Thr. & Lat. & Score & Rank & Valid & Cov$_{\mathrm{macro}}$ \\
 \midrule
-\multirow{2}{*}{Dr.~Kernel} & Independent & 9/11 & 0.75 & 0.85 & 0.98$\times$ & 1.01$\times$ & 0.95$\times$ & 0.63 & 4 & 2/11 & 0.25 \\
- & Sequential & 9/11 & 0.75 & 0.75 & 0.99$\times$ & 1.02$\times$ & 0.96$\times$ & 0.55 & 5 & 2/11 & 0.25 \\
+\multirow{2}{*}{Dr.~Kernel} & Independent & 9/11 & 0.75 & 0.85 & 0.98$\times$ & 1.01$\times$ & 0.95$\times$ & 0.739 & 7 & 2/11 & 0.25 \\
+ & Sequential & 9/11 & 0.75 & 0.75 & 0.99$\times$ & 1.02$\times$ & 0.96$\times$ & 0.743 & 6 & 2/11 & 0.25 \\
 \midrule
-\multirow{2}{*}{Claude Code} & Independent & 6/11 & 0.52 & 0.61 & 1.09$\times$ & 1.08$\times$ & 1.11$\times$ & 0.35 & 8 & 2/11 & 0.25 \\
- & Sequential & 7/11 & 0.56 & 0.55 & 1.11$\times$ & 1.09$\times$ & 1.14$\times$ & 0.34 & 9 & 1/11 & 0.12 \\
+\multirow{2}{*}{Claude Code} & Independent & 6/11 & 0.52 & 0.61 & 1.09$\times$ & 1.08$\times$ & 1.11$\times$ & 0.574 & 10 & 2/11 & 0.25 \\
+ & Sequential & 7/11 & 0.56 & 0.55 & 1.11$\times$ & 1.09$\times$ & 1.14$\times$ & 0.638 & 9 & 1/11 & 0.12 \\
 \midrule
-\multirow{2}{*}{KDA} & Independent & 11/11 & 1.00 & 0.98 & 1.13$\times$ & 1.08$\times$ & 1.19$\times$ & \textbf{1.11} & \textbf{1} & 4/11 & 0.42 \\
- & Sequential & 11/11 & 1.00 & 0.98 & 1.04$\times$ & 1.03$\times$ & 1.05$\times$ & 1.03 & 2 & 6/11 & 0.58 \\
+\multirow{2}{*}{KDA} & Independent & 11/11 & 1.00 & 0.98 & 1.13$\times$ & 1.08$\times$ & 1.19$\times$ & \textbf{1.138} & \textbf{1} & 4/11 & 0.42 \\
+ & Sequential & 11/11 & 1.00 & 0.98 & 1.04$\times$ & 1.03$\times$ & 1.05$\times$ & 1.056 & 3 & 6/11 & 0.58 \\
 \midrule
-\multirow{2}{*}{AKO} & Independent & 7/11 & 0.56 & 0.65 & 1.15$\times$ & 1.13$\times$ & 1.16$\times$ & 0.42 & 7 & 1/11 & 0.12 \\
- & Sequential & 9/11 & 0.83 & 0.82 & 1.25$\times$ & 1.08$\times$ & 1.44$\times$ & 0.85 & 3 & 2/11 & 0.25 \\
+\multirow{2}{*}{AKO} & Independent & 7/11 & 0.56 & 0.65 & 1.15$\times$ & 1.13$\times$ & 1.16$\times$ & 0.664 & 8 & 1/11 & 0.12 \\
+ & Sequential & 9/11 & 0.83 & 0.82 & 1.25$\times$ & 1.08$\times$ & 1.44$\times$ & 1.082 & 2 & 2/11 & 0.25 \\
 \midrule
-\multirow{2}{*}{Codex} & Independent & 5/11 & 0.33 & 0.33 & 0.96$\times$ & 0.98$\times$ & 0.94$\times$ & 0.11 & 10 & 1/11 & 0.12 \\
- & Sequential & 8/11 & 0.71 & 0.71 & 1.10$\times$ & 1.11$\times$ & 1.08$\times$ & 0.55 & 6 & 1/11 & 0.12 \\
+\multirow{2}{*}{Codex} & Independent & 5/11 & 0.33 & 0.33 & 0.96$\times$ & 0.98$\times$ & 0.94$\times$ & 0.328 & 11 & 1/11 & 0.12 \\
+ & Sequential & 8/11 & 0.71 & 0.71 & 1.10$\times$ & 1.11$\times$ & 1.08$\times$ & 0.814 & 5 & 1/11 & 0.12 \\
+\midrule
+\multicolumn{2}{@{}l}{Unchanged baseline} & 11/11 & 1.00 & 1.00 & 1.00$\times$ & 1.00$\times$ & 1.00$\times$ & 1.000 & 4 & 11/11 & 1.00 \\
 \bottomrule
 \end{tabular}
   \end{adjustbox}
@@ -815,12 +902,13 @@ Even after dropping the failing kernels, end-to-end speedups are modest ($S_{\ma
 Sequential sets raise AKO and Codex from $1.15\times$ and $0.96\times$ to $1.25\times$ and $1.10\times$.
 
 \paragraph{Kernel-level scores mis-rank agents.}
-In isolation, Claude Code matches or beats KDA on correctness and speedup at every level (L3: 20 vs.\ 20 correct, $4.74\times$ vs.\ $3.05\times$), yet KDA's \textsc{MacroEval} score is $3\times$ higher ($1.11$ vs.\ $0.35$), the best of all agents even with halved or doubled thresholds (\Cref{fastkernels:tab:e2e-sensitivity}).
-The gap is deployability, not speed ($1.13\times$ vs.\ $1.09\times$): all 11 of KDA's models are valid versus 6 of Claude Code's. KDA wraps the same Claude model in a planning and review harness, which a kernel-level leaderboard cannot credit.
+In isolation, Claude Code matches or beats KDA on correctness and speedup at every level (L3: 20 vs.\ 20 correct, $4.74\times$ vs.\ $3.05\times$), yet KDA's \textsc{MacroEval} score is $2\times$ higher ($1.138$ vs.\ $0.574$), the best of all entries even when $g_i$ and $f_i$ are halved or doubled (\Cref{fastkernels:tab:e2e-sensitivity}).
+The gap is deployability, not speed ($1.13\times$ vs.\ $1.09\times$): all 11 of KDA's models are valid versus 6 of Claude Code's.
+KDA is a multi-phase system with a separate reviewer and a larger default token budget (\Cref{fastkernels:tab:agent-cost}); the gap is between these two systems, and a kernel-level leaderboard does not show it.
 
 \begin{table}[t]
   \centering
-  \caption{\textbf{Sensitivity of the \textsc{MacroEval} ranking} to scaling the correctness thresholds $g_i$ and $f_i$.}
+  \caption{\textbf{Sensitivity of the \textsc{MacroEval} ranking} to scaling the correctness thresholds $g_i$ and $f_i$. Ranks are among agent entries only; the unchanged baseline in \Cref{fastkernels:tab:e2e-macroeval} scores 1 at every threshold and is omitted.}
   \label{fastkernels:tab:e2e-sensitivity}
   \small
 \begin{tabular}{@{}ll rr rr rr@{}}
@@ -829,27 +917,52 @@ The gap is deployability, not speed ($1.13\times$ vs.\ $1.09\times$): all 11 of 
 \cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
 Agent & Mode & Score & Rank & Score & Rank & Score & Rank \\
 \midrule
-\multirow{3}{*}{Dr.~Kernel} & Independent & 0.48 & 4/10 & 0.63 & 4/10 & 0.74 & 4/10 \\
- & Sequential & 0.44 & 5/10 & 0.55 & 5/10 & 0.56 & 6/10 \\
- & Ind.\,+\,Seq. & 0.46 & 2/5 & 0.59 & 3/5 & 0.64 & 2/5 \\
+\multirow{3}{*}{Dr.~Kernel} & Independent & 0.608 & 5/10 & 0.739 & 6/10 & 0.850 & 4/10 \\
+ & Sequential & 0.616 & 4/10 & 0.743 & 5/10 & 0.743 & 7/10 \\
+ & Ind.\,+\,Seq. & 0.612 & 3/5 & 0.741 & 3/5 & 0.796 & 3/5 \\
 \midrule
-\multirow{3}{*}{Claude Code} & Independent & 0.24 & 8/10 & 0.35 & 8/10 & 0.47 & 7/10 \\
- & Sequential & 0.26 & 7/10 & 0.34 & 9/10 & 0.35 & 9/10 \\
- & Ind.\,+\,Seq. & 0.25 & 4/5 & 0.35 & 4/5 & 0.41 & 4/5 \\
+\multirow{3}{*}{Claude Code} & Independent & 0.453 & 8/10 & 0.574 & 9/10 & 0.752 & 6/10 \\
+ & Sequential & 0.507 & 6/10 & 0.638 & 8/10 & 0.638 & 9/10 \\
+ & Ind.\,+\,Seq. & 0.480 & 4/5 & 0.606 & 4/5 & 0.695 & 4/5 \\
 \midrule
-\multirow{3}{*}{KDA} & Independent & 0.78 & 1/10 & 1.11 & 1/10 & 1.12 & 1/10 \\
- & Sequential & 0.76 & 2/10 & 1.03 & 2/10 & 1.04 & 2/10 \\
- & Ind.\,+\,Seq. & 0.77 & 1/5 & 1.07 & 1/5 & 1.08 & 1/5 \\
+\multirow{3}{*}{KDA} & Independent & 0.831 & 1/10 & 1.138 & 1/10 & 1.138 & 1/10 \\
+ & Sequential & 0.819 & 2/10 & 1.056 & 3/10 & 1.056 & 3/10 \\
+ & Ind.\,+\,Seq. & 0.825 & 1/5 & 1.097 & 1/5 & 1.097 & 1/5 \\
 \midrule
-\multirow{3}{*}{AKO} & Independent & 0.28 & 6/10 & 0.42 & 7/10 & 0.43 & 8/10 \\
- & Sequential & 0.57 & 3/10 & 0.85 & 3/10 & 0.86 & 3/10 \\
- & Ind.\,+\,Seq. & 0.41 & 3/5 & 0.61 & 2/5 & 0.62 & 3/5 \\
+\multirow{3}{*}{AKO} & Independent & 0.479 & 7/10 & 0.664 & 7/10 & 0.664 & 8/10 \\
+ & Sequential & 0.785 & 3/10 & 1.082 & 2/10 & 1.082 & 2/10 \\
+ & Ind.\,+\,Seq. & 0.632 & 2/5 & 0.873 & 2/5 & 0.873 & 2/5 \\
 \midrule
-\multirow{3}{*}{Codex} & Independent & 0.10 & 10/10 & 0.11 & 10/10 & 0.11 & 10/10 \\
- & Sequential & 0.20 & 9/10 & 0.55 & 6/10 & 0.56 & 5/10 \\
- & Ind.\,+\,Seq. & 0.15 & 5/5 & 0.30 & 5/5 & 0.30 & 5/5 \\
+\multirow{3}{*}{Codex} & Independent & 0.328 & 10/10 & 0.328 & 10/10 & 0.328 & 10/10 \\
+ & Sequential & 0.329 & 9/10 & 0.814 & 4/10 & 0.814 & 5/10 \\
+ & Ind.\,+\,Seq. & 0.329 & 5/5 & 0.571 & 5/5 & 0.571 & 5/5 \\
 \bottomrule
 \end{tabular}
+\end{table}
+
+\paragraph{Downstream task-quality validation.}
+To verify that the validity threshold $\tau = 0.9$ preserves downstream quality, we evaluate the accepted deployment with the lowest $C_i$ against the unchanged baseline on each model with a standard task metric (\Cref{fastkernels:tab:task-quality}): every 95\% paired bootstrap interval contains zero.
+Among the remaining models, Oasis (KDA Independent, mean discrepancy $0.040$, matching YOLOv10n) has no standard task metric for these outputs; OpenFold3's accepted runs have mean discrepancy $0.112$--$0.157$, at or below its benign-numerics floor $g_i = 0.157$; GLA's accepted runs have mean discrepancy at most $0.009$ ($C \ge 0.98$ on the worst); and Llama-3.1, Kimi-Linear, Qwen3-VL, and BGE-M3 already have $C \ge 0.99$ on every accepted run.
+Raising $\tau$ to $0.95$ rejects YOLOv10n and Oasis (giving KDA Independent $0.997$ on $10/11$ models), and raising it to $0.99$ rejects all four runs in \Cref{fastkernels:tab:task-quality} (giving KDA Independent $0.738$ on $7/11$ models, still the top agent); because none of their downstream task scores move, the leaderboard keeps $\tau = 0.9$.
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Task score of the lowest-$C_i$ accepted deployment} for each model with a standard task metric, against the unchanged baseline on the same inputs. Intervals are 95\% paired bootstrap; gpt-oss uses low reasoning effort in both arms.}
+  \label{fastkernels:tab:task-quality}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{adjustbox}{max width=\linewidth}
+  \begin{tabular}{@{}lllrrrl@{}}
+  \toprule
+  Model & Deployment & Task & $n$ & Baseline & Deployed & $\Delta$ (95\% CI) \\
+  \midrule
+  Qwen3-Next-80B & Dr.~Kernel ind. & GSM8K acc., \% & 1319 & 94.92 & 94.54 & $-0.38$ ($-1.14,+0.38$) \\
+  gpt-oss-120b & Claude Code seq. & GSM8K acc., \% & 1319 & 93.40 & 94.09 & $+0.68$ ($-0.38,+1.74$) \\
+  FLUX.1-dev & KDA ind. & CLIPScore & 200 & 27.29 & 27.25 & $-0.04$ ($-0.11,+0.04$) \\
+  YOLOv10n & Codex seq. & COCO box AP, \% & 5000 & 30.98 & 30.95 & $-0.03$ ($-0.12,+0.09$) \\
+  \bottomrule
+  \end{tabular}
+  \end{adjustbox}
 \end{table}
 
 \section{Related Work}
@@ -871,11 +984,11 @@ A parallel line develops inference-time agents combining LLM reasoning with prof
 
 This chapter presented \FastKernels, a benchmark that grounds kernel-generation evaluation in production inference.
 Its 384 tasks are derived top-down from 47 real architectures, match the module interfaces of the production libraries they come from, are scored against the kernels those libraries ship, and form an executable hierarchy from primitives to full models.
-Every candidate is scored both at the kernel level, on captured production shapes, and end to end, inside the models its tasks come from, and \textsc{MacroEval} aggregates calibrated correctness, coverage, and speedup into a leaderboard that gives each model family equal weight.
-Our seed evaluation shows that kernel-level success barely predicts deployment: speedups of up to $6.6\times$ shrink to at most $1.25\times$ end to end, only 20\% of winning kernel sets run correctly as-is, and kernel-level scores rank Claude Code above KDA, which scores $3\times$ higher.
+Every candidate is scored both at the kernel level, on captured production shapes, and end to end, inside the models its tasks come from, and \textsc{MacroEval} ranks entries by family-macro average end-to-end speedup while assigning zero to models that fail to execute or fall below the correctness threshold.
+Our seed evaluation shows that kernel-level success barely predicts deployment: speedups of up to $6.6\times$ shrink to at most $1.25\times$ end to end, only 20\% of winning kernel sets run correctly as-is, and kernel-level scores rank Claude Code above KDA, which scores $2\times$ higher.
 
 \paragraph{Limitations.}
 The $94.6\%$ HuggingFace coverage is checked on a few forward passes per architecture, some with randomly initialized weights, so it certifies functional equivalence rather than task accuracy.
 Performance is measured on locked-clock B200 SXM; rankings on other GPUs may differ.
 Our kernel-level results use synthesized inputs, so data-dependent kernels are scored faithfully only end to end; agents are scored on the default set only.
-\textsc{MacroEval}'s family weighting, $\lambda{=}0.5$ blend, and product score encode value judgments, so we also report its components.
+\textsc{MacroEval}'s family weighting and $\lambda{=}0.5$ blend encode value judgments, so we also report correctness, coverage, and conditional speedup separately.
