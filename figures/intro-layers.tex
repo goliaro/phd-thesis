@@ -1,0 +1,122 @@
+\documentclass[tikz,border=4pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usetikzlibrary{arrows.meta,decorations.pathreplacing}
+
+\definecolor{acc}{RGB}{31,78,121}
+\definecolor{accfill}{RGB}{226,236,246}
+\definecolor{mute}{RGB}{105,105,105}
+\definecolor{mutefill}{RGB}{243,243,243}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\footnotesize,
+  flow/.style={-{Stealth[length=5pt]}, line width=0.7pt, color=mute},
+  cell/.style={align=flush left, inner sep=0pt, anchor=west},
+  head/.style={font=\scriptsize\scshape, text=mute, anchor=west, inner sep=0pt},
+  ctr/.style={align=center, inner sep=0pt},
+]
+
+% ================= Life cycle =================
+\node[head] at (0,8.375) {LLM life cycle};
+
+% Training
+\draw[mute, dashed, line width=0.7pt, fill=mutefill, rounded corners=2pt]
+  (3.8,7.6) rectangle (6.7,9.15);
+\node[ctr] at (5.25,8.375)
+  {\textbf{Training}\\[-1pt]{\scriptsize\color{mute}builds the base model}};
+
+% Post-training (developer side and user side)
+\draw[acc, line width=0.7pt, fill=accfill, rounded corners=2pt]
+  (7.2,7.6) rectangle (13.4,9.15);
+\node[ctr] at (10.3,8.87) {\textbf{Post-training}};
+\draw[acc!45, line width=0.4pt] (7.2,8.6) -- (13.4,8.6);
+\draw[acc!45, line width=0.4pt] (10.3,7.6) -- (10.3,8.6);
+\node[ctr] at (8.75,8.1)
+  {by the developer\\[-1pt]{\scriptsize\color{mute}instruction tuning, RL}};
+\node[ctr] at (11.85,8.1)
+  {for users\\[-1pt]{\scriptsize\color{mute}LoRA customization}};
+
+% Inference
+\draw[acc, line width=0.7pt, fill=accfill, rounded corners=2pt]
+  (13.9,7.6) rectangle (17.1,9.15);
+\node[ctr] at (15.5,8.375)
+  {\textbf{Inference}\\[-1pt]{\scriptsize\color{mute}prefill, then decode}};
+
+\draw[flow] (6.7,8.375) -- (7.2,8.375);
+\draw[flow] (13.4,8.375) -- (13.9,8.375);
+
+% ================= Sources of unpredictable work =================
+% #1 = x left, #2 = x right, #3 = y center, #4 = label
+\newcommand{\cellon}[4]{%
+  \draw[acc, line width=0.5pt, fill=acc!22, rounded corners=2pt]
+    (#1,#3-0.25) rectangle (#2,#3+0.25);
+  \node[ctr] at ({(#1+#2)/2},#3) {\strut #4};}
+\newcommand{\celloff}[3]{%
+  \draw[mute!35, line width=0.4pt, rounded corners=2pt]
+    (#1,#3-0.25) rectangle (#2,#3+0.25);
+  \node[ctr, text=mute!60] at ({(#1+#2)/2},#3) {--};}
+
+\node[cell] at (0,7.05)
+  {\textbf{Demand}\\[-1pt]{\scriptsize\color{mute}users decide when, how much}};
+\celloff{3.8}{6.7}{7.05}
+\celloff{7.2}{10.25}{7.05}
+\cellon{10.35}{13.4}{7.05}{finetuning jobs}
+\cellon{13.9}{17.1}{7.05}{requests}
+
+\node[cell] at (0,6.25)
+  {\textbf{Generation}\\[-1pt]{\scriptsize\color{mute}work depends on the output}};
+\celloff{3.8}{6.7}{6.25}
+\cellon{7.2}{10.25}{6.25}{RL rollouts}
+\celloff{10.35}{13.4}{6.25}
+\cellon{13.9}{17.1}{6.25}{responses}
+
+% ================= Consequence =================
+\draw[decorate, decoration={brace, mirror, amplitude=4pt}, color=mute]
+  (3.8,5.72) -- (6.7,5.72);
+\node[ctr, text=mute, anchor=north] at (5.25,5.42)
+  {\textit{work known in advance}\\[1pt]$\Rightarrow$ \textbf{planned once}};
+
+\draw[decorate, decoration={brace, mirror, amplitude=4pt}, color=acc]
+  (7.2,5.72) -- (17.1,5.72);
+\node[ctr, anchor=north] at (12.15,5.42)
+  {\textit{work not known in advance}\\[1pt]
+   \textcolor{acc}{$\Rightarrow$ \textbf{adaptive systems, optimized at three layers}}};
+
+% ================= Layers =================
+\node[head] at (0.15,4.3) {Layer};
+\node[head] at (4.15,4.3) {Decides};
+\node[head] at (8.35,4.3) {Responds to};
+\node[head] at (12.55,4.3) {Adapts: today $\rightarrow$ fine-grained};
+
+% #1 = top y, #2 = name, #3 = papers, #4 = decides,
+% #5 = source, #6 = source detail, #7 = today, #8 = fine-grained
+\newcommand{\layerrow}[8]{%
+  \fill[accfill, rounded corners=2pt] (0,#1-1.15) rectangle (4.0,#1);
+  \draw[acc, line width=0.7pt, rounded corners=2pt] (0,#1-1.15) rectangle (17.1,#1);
+  \draw[acc, line width=0.4pt] (4.0,#1-1.15) -- (4.0,#1);
+  \draw[acc!35, line width=0.4pt] (8.2,#1-1.0) -- (8.2,#1-0.15);
+  \draw[acc!35, line width=0.4pt] (12.4,#1-1.0) -- (12.4,#1-0.15);
+  \node[cell, text width=3.7cm] at (0.15,#1-0.575)
+    {\textbf{#2}\\[-1pt]{\scriptsize\itshape\color{mute}#3}};
+  \node[cell, text width=3.9cm] at (4.15,#1-0.575) {#4};
+  \node[cell, text width=3.9cm] at (8.35,#1-0.575) {\textbf{#5}\\[-1pt]#6};
+  \node[cell, text width=4.4cm] at (12.55,#1-0.575)
+    {\textcolor{mute}{#7}\\[-1pt]$\rightarrow$ \textbf{\textcolor{acc}{#8}}};
+}
+
+\layerrow{4.08}{Scheduling}{FlexLLM}
+  {which work runs on which GPU, and when}
+  {demand}{bursty requests and jobs}
+  {per job or GPU}{per token}
+\layerrow{2.81}{Decoding}{SpecInfer, SuffixDecoding}
+  {how tokens are generated from forward passes}
+  {generation}{content-dependent work}
+  {per model}{per request and step}
+\layerrow{1.54}{Kernel}{FastKernels, KernelSeek}
+  {how each forward pass executes on the GPU}
+  {both}{as varied input shapes}
+  {agent: scripted or open-ended}{steered per decision}
+
+\end{tikzpicture}
+\end{document}
