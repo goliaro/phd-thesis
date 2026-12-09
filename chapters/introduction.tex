@@ -81,8 +81,8 @@ pretraining.
 
 Two further conditions make these workloads harder to serve. Throughput is no
 longer the only goal: interactive users expect each token to arrive quickly,
-while finetuning and batch jobs care about total work done, and both run on the same
-hardware. And the environment is diverse: one deployment serves many models
+while finetuning and batch jobs care about total work done, and both compete for
+the same pool of GPUs. And the environment is diverse: one deployment serves many models
 and finetuned variants; the same operation runs on inputs whose sizes differ
 by orders of magnitude and change from step to step; and a model, once
 released, runs on many kinds of accelerators and software stacks. No static
